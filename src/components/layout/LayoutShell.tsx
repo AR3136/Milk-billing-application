@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { Sidebar } from './Sidebar';
 import { BottomNav } from './BottomNav';
 import { Header } from './Header';
 import { useAppStore } from '@/lib/store';
+import { createClient } from '@/lib/supabase/client';
 
 interface LayoutShellProps {
   children: React.ReactNode;
@@ -12,18 +14,57 @@ interface LayoutShellProps {
 }
 
 export const DashboardLayoutShell: React.FC<LayoutShellProps> = ({ children, title }) => {
+  const router = useRouter();
   const fetchData = useAppStore((state) => state.fetchData);
   const loadCurrentUser = useAppStore((state) => state.loadCurrentUser);
+  const clearSession = useAppStore((state) => state.clearSession);
   const isLoading = useAppStore((state) => state.isLoading);
   const [booting, setBooting] = useState(true);
 
   useEffect(() => {
+    let active = true;
+    const supabase = createClient();
+
     const init = async () => {
-      await loadCurrentUser();
-      await fetchData();
-      setBooting(false);
+      try {
+        // 1. Require a real Supabase session before loading any business data.
+        const { data: { session }, error } = await supabase.auth.getSession();
+        if (error || !session) {
+          clearSession();
+          router.replace('/login');
+          return;
+        }
+
+        // 2. Resolve the app user (only active accounts may enter).
+        const user = await loadCurrentUser();
+        if (!user) {
+          clearSession();
+          router.replace('/login');
+          return;
+        }
+
+        // 3. Fetch this user's business data.
+        await fetchData();
+      } catch (err) {
+        console.error('Dashboard boot failed:', err);
+      } finally {
+        if (active) setBooting(false);
+      }
     };
     init();
+
+    // React to sign-out / expired sessions happening in this or another tab.
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || (event === 'TOKEN_REFRESHED' && !session) || !session) {
+        clearSession();
+        router.replace('/login');
+      }
+    });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

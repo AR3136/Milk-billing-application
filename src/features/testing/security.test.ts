@@ -24,7 +24,7 @@ export function runSecurityTests() {
 
   // 2. Role based guard panel check
   runTest('Security: Blocks standard operator employees from admin views', () => {
-    const userRole = 'employee';
+    const userRole: string = 'employee';
     const isAdminRoute = true;
 
     const isAuthorized = userRole === 'owner' || userRole === 'admin';

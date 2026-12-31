@@ -10,7 +10,6 @@ import { createClient } from '@/lib/supabase/client';
 
 export default function RegisterPage() {
   const router = useRouter();
-  const [role, setRole] = useState<'admin' | 'manager' | 'operator'>('operator');
   const [isLoading, setIsLoading] = useState(false);
 
   const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -42,7 +41,9 @@ export default function RegisterPage() {
         email,
         password,
         options: {
-          data: { name, role },
+          // Self-registration always creates a shop owner account. Elevated
+          // roles must never be selectable from the public sign-up form.
+          data: { name, role: 'owner' },
           emailRedirectTo: `${origin}/login`
         }
       });
@@ -124,20 +125,6 @@ export default function RegisterPage() {
           disabled={isLoading}
           autoComplete="new-password"
         />
-
-        <div className="space-y-1.5">
-          <label className="text-xs font-semibold text-slate-600 dark:text-slate-400">Access Role</label>
-          <select
-            className="w-full px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
-            value={role}
-            onChange={e => setRole(e.target.value as any)}
-            disabled={isLoading}
-          >
-            <option value="admin">Admin — Full system access</option>
-            <option value="manager">Bill Manager — Billing & ledgers</option>
-            <option value="operator">Operator — Milk entries only</option>
-          </select>
-        </div>
 
         <Button
           type="submit"

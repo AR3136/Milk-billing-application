@@ -5,7 +5,6 @@ import { Bell, Search, Sun, Moon, LogOut, Menu } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAppStore } from '@/lib/store';
-import { createClient } from '@/lib/supabase/client';
 
 interface HeaderProps {
   title?: string;
@@ -14,6 +13,7 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({ title = 'Dairy Dashboard' }) => {
   const router = useRouter();
   const toggleSidebar = useAppStore((state) => state.toggleSidebar);
+  const signOut = useAppStore((state) => state.signOut);
   const [isDark, setIsDark] = React.useState(false);
 
   React.useEffect(() => {
@@ -34,10 +34,8 @@ export const Header: React.FC<HeaderProps> = ({ title = 'Dairy Dashboard' }) => 
 
   const handleLogout = async (e: React.MouseEvent) => {
     e.preventDefault();
-    const supabase = createClient();
-    await supabase.auth.signOut();
-    router.refresh();
-    router.push('/login');
+    await signOut();
+    router.replace('/login');
   };
 
   return (
