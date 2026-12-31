@@ -564,6 +564,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         quantity,
         rate_applied: rate,
         pricing_method: pricingMethod,
+        shift: e.shift,
         deleted_at: null,
       };
       if (fixedAmountColumnAvailable) {
