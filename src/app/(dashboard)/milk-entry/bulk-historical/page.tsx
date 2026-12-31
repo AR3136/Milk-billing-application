@@ -6,8 +6,10 @@ import { usePathname } from 'next/navigation';
 import { DashboardLayoutShell } from '@/components/layout';
 import { Button, Badge } from '@/components/ui';
 import { useAppStore } from '@/lib/store';
-import type { MilkType } from '@/lib/store';
+import type { MilkEntryFormData, MilkType } from '@/lib/store';
 import { createClient } from '@/lib/supabase/client';
+import { roundQuantity, roundRupees } from '@/lib/utils';
+import { computeMilkPricing, formatLiterInput } from '@/lib/milk';
 import { toast } from 'sonner';
 import {
   Calendar, ChevronDown, Search, Loader2, Save, AlertTriangle,
@@ -35,10 +37,14 @@ const STATUS_CONFIG: Record<EntryStatus, { label: string; color: string; short: 
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
+type CellMilkType = 'cow' | 'buffalo' | 'mixed';
+
 interface ShiftData {
   status: EntryStatus;
   pricingMethod: PricingMethod;
-  milkType: MilkType;
+  milkType: CellMilkType;
+  /** Shift this cell saves under (explicit so changing filters can never mis-file an entry). */
+  shift: 'morning' | 'evening';
   quantity: string;
   rate: string;
   amount: string;
@@ -55,6 +61,18 @@ interface DayRow {
   selected: boolean;
 }
 
+interface BulkMilkRecord {
+  customer_id: string;
+  user_id: string;
+  date: string;
+  shift: 'morning' | 'evening';
+  quantity: number;
+  rate_applied: number;
+  milk_type: CellMilkType;
+  pricing_method: 'quantity' | 'amount';
+  entered_amount?: number | null;
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function getDaysInMonth(year: number, month: number) {
@@ -65,29 +83,63 @@ function makeDateStr(year: number, month: number, day: number) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+function existingKey(date: string, shift: string, milkType: string): string {
+  return `${date}|${shift}|${milkType}`;
+}
+
+/** Preview amount for a cell (what would be booked if this cell is saved). */
 function computeAmountForShift(s: ShiftData): number {
   if (s.status !== 'normal') return 0;
-  if (s.pricingMethod === 'by_amount') return parseFloat(s.amount) || 0;
-  const qty = parseFloat(s.quantity) || 0;
-  const rate = parseFloat(s.rate) || 0;
-  return Math.round(qty * rate);
+  const rate = parseFloat(s.rate);
+  if (!Number.isFinite(rate) || rate <= 0) return 0;
+  if (s.pricingMethod === 'by_amount') {
+    const amt = parseFloat(s.amount);
+    return Number.isFinite(amt) && amt > 0 ? roundRupees(amt) : 0;
+  }
+  const qty = parseFloat(s.quantity);
+  if (!Number.isFinite(qty) || qty <= 0) return 0;
+  return roundRupees(roundQuantity(qty) * rate);
 }
 
 function makeDefaultShift(
-  milkType: MilkType,
+  shift: 'morning' | 'evening',
+  milkType: CellMilkType,
   rate: string,
   existingId: string | null = null,
-  isWeekend = false,
 ): ShiftData {
   return {
     status: 'normal',
     pricingMethod: 'by_quantity',
     milkType,
+    shift,
     quantity: '',
     rate,
     amount: '',
     existingId,
   };
+}
+
+// `entered_amount` arrives with the launch hardening migration. Bulk saves fall
+// back to derived amounts (quantity × rate) until that SQL has been applied.
+let bulkEnteredAmountColumnAvailable = true;
+function isMissingEnteredAmountColumn(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const message = error.message ?? '';
+  return error.code === 'PGRST204' || error.code === '42703' || message.includes('entered_amount');
+}
+
+function customerRateForMilkType(cust: { milkType: MilkType; rate: number; rateCow?: number; rateBuffalo?: number } | undefined, milkType: CellMilkType): string {
+  if (!cust) return '';
+  if (cust.milkType === 'both') {
+    if (milkType === 'cow') return String(cust.rateCow || cust.rate || '');
+    if (milkType === 'buffalo') return String(cust.rateBuffalo || cust.rate || '');
+    return String(cust.rate || '');
+  }
+  return String(cust.rate || (milkType === 'cow' ? cust.rateCow : milkType === 'buffalo' ? cust.rateBuffalo : 0) || '');
+}
+
+function formatMoney(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(2);
 }
 
 // ─── Sub-navigation (shared between Daily Entry and Bulk Historical) ───────────
@@ -125,11 +177,19 @@ interface ShiftCellProps {
   shiftKey: 'morning' | 'evening';
   onChange: (field: keyof ShiftData, value: string) => void;
   disabled?: boolean;
+  allowedMilkTypes?: CellMilkType[];
 }
 
-function ShiftCell({ shift, shiftKey, onChange, disabled }: ShiftCellProps) {
+function ShiftCell({ shift, shiftKey, onChange, disabled, allowedMilkTypes = ['cow', 'buffalo', 'mixed'] }: ShiftCellProps) {
   const isSkipped = shift.status !== 'normal';
   const hasDup = !!shift.existingId;
+  const amountPreview = computeAmountForShift(shift);
+  const rateValue = parseFloat(shift.rate);
+  const rightAmount = shift.pricingMethod === 'by_amount' ? parseFloat(shift.amount) : NaN;
+  const approxLiters =
+    shift.pricingMethod === 'by_amount' && Number.isFinite(rightAmount) && rightAmount > 0 && Number.isFinite(rateValue) && rateValue > 0
+      ? roundQuantity(rightAmount / rateValue)
+      : 0;
 
   return (
     <div className={`space-y-1.5 min-w-[220px] ${hasDup ? 'opacity-60' : ''}`}>
@@ -181,17 +241,19 @@ function ShiftCell({ shift, shiftKey, onChange, disabled }: ShiftCellProps) {
             </button>
           </div>
 
-          {/* Milk type select */}
+          {/* Milk type select (locked for single-type customers) */}
           <select
             value={shift.milkType}
             onChange={e => onChange('milkType', e.target.value)}
-            disabled={disabled}
-            className="w-full px-2 py-1 text-[10px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none text-slate-700 dark:text-slate-300"
+            disabled={disabled || allowedMilkTypes.length <= 1}
+            title={allowedMilkTypes.length <= 1 ? 'Milk type is fixed by the customer profile' : undefined}
+            className="w-full px-2 py-1 text-[10px] bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none text-slate-700 dark:text-slate-300 disabled:opacity-60"
           >
-            <option value="cow">🐄 Cow</option>
-            <option value="buffalo">🐃 Buffalo</option>
-            <option value="mixed">🥛 Mixed</option>
-            <option value="both">🥛 Both (Cow & Buffalo)</option>
+            {allowedMilkTypes.map(t => (
+              <option key={t} value={t}>
+                {t === 'cow' ? '🐄 Cow' : t === 'buffalo' ? '🐃 Buffalo' : '🥛 Mixed'}
+              </option>
+            ))}
           </select>
 
           {/* Quantity + Rate (by_quantity mode) */}
@@ -201,9 +263,9 @@ function ShiftCell({ shift, shiftKey, onChange, disabled }: ShiftCellProps) {
                 <div className="text-[9px] text-slate-400 mb-0.5 font-semibold">QTY (L)</div>
                 <input
                   type="number"
-                  step="0.01"
+                  step="0.001"
                   min="0"
-                  placeholder="0.00"
+                  placeholder="0.000"
                   value={shift.quantity}
                   onChange={e => onChange('quantity', e.target.value)}
                   disabled={disabled}
@@ -226,27 +288,49 @@ function ShiftCell({ shift, shiftKey, onChange, disabled }: ShiftCellProps) {
             </div>
           )}
 
-          {/* Amount-only (by_amount mode) */}
+          {/* Amount + Rate (by_amount mode): the rupee amount is stored exactly */}
           {shift.pricingMethod === 'by_amount' && (
-            <div>
-              <div className="text-[9px] text-slate-400 mb-0.5 font-semibold">AMOUNT (₹)</div>
-              <input
-                type="number"
-                step="1"
-                min="0"
-                placeholder="0"
-                value={shift.amount}
-                onChange={e => onChange('amount', e.target.value)}
-                disabled={disabled}
-                className="w-full px-2 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-emerald-200 dark:border-emerald-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800 dark:text-slate-100"
-              />
+            <div className="space-y-1">
+              <div className="flex gap-1">
+                <div className="flex-1">
+                  <div className="text-[9px] text-slate-400 mb-0.5 font-semibold">AMOUNT (₹)</div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="0"
+                    value={shift.amount}
+                    onChange={e => onChange('amount', e.target.value)}
+                    disabled={disabled}
+                    className="w-full px-2 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-emerald-200 dark:border-emerald-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div className="flex-1">
+                  <div className="text-[9px] text-slate-400 mb-0.5 font-semibold">RATE (₹/L)</div>
+                  <input
+                    type="number"
+                    step="0.50"
+                    min="0"
+                    placeholder="0"
+                    value={shift.rate}
+                    onChange={e => onChange('rate', e.target.value)}
+                    disabled={disabled}
+                    className="w-full px-2 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+              {approxLiters > 0 && (
+                <div className="text-[9px] text-slate-400 dark:text-slate-500 text-right">
+                  ≈ {formatLiterInput(approxLiters)} L @ ₹{formatLiterInput(rateValue)}/L
+                </div>
+              )}
             </div>
           )}
 
           {/* Computed amount preview */}
-          {shift.pricingMethod === 'by_quantity' && shift.quantity && shift.rate && (
+          {shift.pricingMethod === 'by_quantity' && amountPreview > 0 && (
             <div className="text-[10px] font-bold text-blue-600 dark:text-blue-400 text-right">
-              = ₹{Math.round(parseFloat(shift.quantity) * parseFloat(shift.rate))}
+              = ₹{amountPreview.toFixed(2)}
             </div>
           )}
         </>
@@ -270,9 +354,10 @@ interface MobileCardProps {
   onUpdateShift: (idx: number, shift: 'morning' | 'evening', field: keyof ShiftData, value: string) => void;
   onUpdateRow: (idx: number, field: 'remarks' | 'selected', value: any) => void;
   disabled: boolean;
+  allowedMilkTypes: CellMilkType[];
 }
 
-function MobileCard({ row, idx, onUpdateShift, onUpdateRow, disabled }: MobileCardProps) {
+function MobileCard({ row, idx, onUpdateShift, onUpdateRow, disabled, allowedMilkTypes }: MobileCardProps) {
   const [expanded, setExpanded] = useState(false);
   const morningAmt = computeAmountForShift(row.morning);
   const eveningAmt = computeAmountForShift(row.evening);
@@ -307,21 +392,21 @@ function MobileCard({ row, idx, onUpdateShift, onUpdateRow, disabled }: MobileCa
             <span className="text-[10px] text-slate-500 flex items-center gap-0.5">
               <Sun className="w-3 h-3" />
               {row.morning.status === 'normal' && !row.morning.existingId
-                ? (morningAmt > 0 ? <span className="font-bold text-emerald-600">₹{morningAmt}</span> : <span className="text-slate-400">—</span>)
-                : <span className={`text-[9px] font-bold px-1 rounded ${STATUS_CONFIG[row.morning.status].color}`}>{STATUS_CONFIG[row.morning.status].short}</span>
+                ? (morningAmt > 0 ? <span className="font-bold text-emerald-600">₹{formatMoney(morningAmt)}</span> : <span className="text-slate-400">—</span>)
+                : <span className={`text-[9px] font-bold px-1 rounded ${STATUS_CONFIG[row.morning.status].color}`}>{row.morning.existingId ? 'EXISTS' : STATUS_CONFIG[row.morning.status].short}</span>
               }
             </span>
             <span className="text-[10px] text-slate-500 flex items-center gap-0.5">
               <Moon className="w-3 h-3" />
               {row.evening.status === 'normal' && !row.evening.existingId
-                ? (eveningAmt > 0 ? <span className="font-bold text-amber-600">₹{eveningAmt}</span> : <span className="text-slate-400">—</span>)
-                : <span className={`text-[9px] font-bold px-1 rounded ${STATUS_CONFIG[row.evening.status].color}`}>{STATUS_CONFIG[row.evening.status].short}</span>
+                ? (eveningAmt > 0 ? <span className="font-bold text-amber-600">₹{formatMoney(eveningAmt)}</span> : <span className="text-slate-400">—</span>)
+                : <span className={`text-[9px] font-bold px-1 rounded ${STATUS_CONFIG[row.evening.status].color}`}>{row.evening.existingId ? 'EXISTS' : STATUS_CONFIG[row.evening.status].short}</span>
               }
             </span>
           </div>
         </div>
         <div className="text-right shrink-0">
-          {totalAmt > 0 && <div className="text-sm font-black text-slate-800 dark:text-slate-100">₹{totalAmt}</div>}
+          {totalAmt > 0 && <div className="text-sm font-black text-slate-800 dark:text-slate-100">₹{formatMoney(totalAmt)}</div>}
           <ChevronDown className={`w-4 h-4 text-slate-400 ml-auto transition-transform ${expanded ? 'rotate-180' : ''}`} />
         </div>
       </div>
@@ -340,6 +425,7 @@ function MobileCard({ row, idx, onUpdateShift, onUpdateRow, disabled }: MobileCa
               shiftKey="morning"
               onChange={(field, value) => onUpdateShift(idx, 'morning', field, value)}
               disabled={disabled}
+              allowedMilkTypes={allowedMilkTypes}
             />
           </div>
 
@@ -354,6 +440,7 @@ function MobileCard({ row, idx, onUpdateShift, onUpdateRow, disabled }: MobileCa
               shiftKey="evening"
               onChange={(field, value) => onUpdateShift(idx, 'evening', field, value)}
               disabled={disabled}
+              allowedMilkTypes={allowedMilkTypes}
             />
           </div>
 
@@ -408,6 +495,8 @@ export default function BulkHistoricalEntryPage() {
 
   // ── Table state ─────────────────────────────────────────────────────────────
   const [rows, setRows]                 = useState<DayRow[]>([]);
+  /** Live entries for this customer/month: "date|shift|milk_type" → row id. */
+  const [existingMap, setExistingMap]   = useState<Record<string, string>>({});
   const [isMonthLoaded, setIsMonthLoaded] = useState(false);
   const [isLoading, setIsLoading]       = useState(false);
 
@@ -432,22 +521,36 @@ export default function BulkHistoricalEntryPage() {
     if (!selectedCust) return;
     if (selectedCust.milkType === 'both') {
       setDefaultMilkType('both');
+      setDefaultRate(String(selectedCust.rateCow || selectedCust.rate || ''));
       setDefaultCowRate(String(selectedCust.rateCow || selectedCust.rate || ''));
       setDefaultBuffaloRate(String(selectedCust.rateBuffalo || selectedCust.rate || ''));
-      setApplyShift('morning');
-    } else if (selectedCust.milkType === 'mixed') {
-      setDefaultMilkType('mixed');
-      setDefaultRate(String(selectedCust.rate || ''));
-      setApplyShift('morning');
     } else {
       setDefaultMilkType(selectedCust.milkType as MilkType);
-      setDefaultRate(String(selectedCust.rate || ''));
-      setApplyShift('morning');
+      setDefaultRate(String(selectedCust.rate || selectedCust.rateCow || ''));
+      setDefaultCowRate(String(selectedCust.rateCow || selectedCust.rate || ''));
+      setDefaultBuffaloRate(String(selectedCust.rateBuffalo || selectedCust.rate || ''));
     }
+    // Reset every fill setting so the previous customer's values never leak in.
+    setDefaultPricingMethod('by_quantity');
+    setDefaultValue('');
+    setDefaultCowValue('');
+    setDefaultBuffaloValue('');
+    setApplyShift('morning');
+    setExistingMap({});
     setIsMonthLoaded(false);
     setRows([]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCustId]);
+
+  // Milk types selectable for a cell on this customer.
+  const allowedCellTypes: CellMilkType[] =
+    selectedCust?.milkType === 'both'
+      ? ['cow', 'buffalo', 'mixed']
+      : selectedCust?.milkType === 'buffalo'
+        ? ['buffalo']
+        : selectedCust?.milkType === 'mixed'
+          ? ['mixed']
+          : ['cow'];
 
   // ── Update a single shift field ─────────────────────────────────────────────
   const updateShift = useCallback((
@@ -462,23 +565,27 @@ export default function BulkHistoricalEntryPage() {
       const shiftData = { ...row[shiftKey] as ShiftData };
       (shiftData as any)[field] = value;
 
-      // Auto-compute amount when qty or rate changes in by_quantity mode
-      if (shiftData.pricingMethod === 'by_quantity') {
-        if (field === 'quantity' || field === 'rate') {
-          const qty  = parseFloat(field === 'quantity' ? value : shiftData.quantity) || 0;
-          const rate = parseFloat(field === 'rate'     ? value : shiftData.rate)     || 0;
-          shiftData.amount = qty > 0 && rate > 0 ? String(Math.floor(qty * rate)) : '';
-        }
+      // Editing a cell means the user wants it saved — tick the row for them.
+      row.selected = true;
+
+      // Changing milk type re-resolves the rate for that type and re-checks
+      // whether an entry already exists for (date, shift, new milk type).
+      if (field === 'milkType') {
+        const nextType = value as CellMilkType;
+        shiftData.milkType = nextType;
+        shiftData.rate = customerRateForMilkType(selectedCust, nextType);
+        shiftData.existingId = existingMap[existingKey(row.date, shiftData.shift, nextType)] ?? null;
+        shiftData.quantity = '';
+        shiftData.amount = '';
       }
 
-      // Switching pricing method → reset fields
+      // Switching pricing method clears the value fields but keeps the rate so
+      // the shopkeeper never loses the customer's rate when toggling L/₹.
       if (field === 'pricingMethod') {
-        if (value === 'by_amount') {
-          shiftData.quantity = '';
-          shiftData.rate = '';
-          shiftData.amount = '';
-        } else {
-          shiftData.amount = '';
+        shiftData.quantity = '';
+        shiftData.amount = '';
+        if (!(parseFloat(shiftData.rate) > 0)) {
+          shiftData.rate = customerRateForMilkType(selectedCust, shiftData.milkType);
         }
       }
 
@@ -486,7 +593,7 @@ export default function BulkHistoricalEntryPage() {
       next[dayIdx] = row;
       return next;
     });
-  }, []);
+  }, [existingMap, selectedCust]);
 
   // ── Update a row-level field ────────────────────────────────────────────────
   const updateRow = useCallback((dayIdx: number, field: 'remarks' | 'selected', value: any) => {
@@ -505,129 +612,145 @@ export default function BulkHistoricalEntryPage() {
 
   // ── Apply defaults to selected rows ──────────────────────────────────────────
   const applyDefaultsToAll = () => {
-    const countSelected = rows.filter(r => r.selected).length;
-    if (countSelected === 0) {
+    const selectedRows = rows.filter(r => r.selected);
+    if (selectedRows.length === 0) {
       toast.error('Select at least one row using the checkboxes first.');
       return;
     }
 
-    if (defaultMilkType === 'both') {
-      const cowRate  = parseFloat(defaultCowRate)  || 0;
-      const cowVal   = parseFloat(defaultCowValue)  || 0;
-      const bufRate  = parseFloat(defaultBuffaloRate) || 0;
-      const bufVal   = parseFloat(defaultBuffaloValue) || 0;
+    const both = defaultMilkType === 'both';
+    const singleType = (both ? 'cow' : defaultMilkType) as CellMilkType;
 
-      const applyToMorning = (s: ShiftData): ShiftData => {
-        if (s.existingId || s.status !== 'normal') return s;
-        const updated = { ...s, milkType: 'cow' as MilkType, rate: defaultCowRate, pricingMethod: defaultPricingMethod };
-        if (defaultPricingMethod === 'by_quantity') {
-          updated.quantity = defaultCowValue;
-          updated.amount   = cowVal > 0 && cowRate > 0 ? String(Math.round(cowVal * cowRate)) : '';
-        } else {
-          updated.amount = defaultCowValue; updated.quantity = ''; updated.rate = '';
+    // For "both" customers: cow goes to the Morning cell, buffalo to Evening.
+    // For single-type customers: fill only the chosen target shift.
+    const targetsForRow = (row: DayRow): Array<{ key: 'morning' | 'evening'; type: CellMilkType; value: string; rate: string }> =>
+      both
+        ? [
+            { key: 'morning', type: 'cow', value: defaultCowValue, rate: defaultCowRate },
+            { key: 'evening', type: 'buffalo', value: defaultBuffaloValue, rate: defaultBuffaloRate },
+          ]
+        : [
+            {
+              key: applyShift,
+              type: singleType,
+              value: defaultValue,
+              rate: defaultRate,
+            },
+          ];
+
+    let filledCount = 0;
+    let blockedCount = 0;
+    for (const row of selectedRows) {
+      for (const t of targetsForRow(row)) {
+        const s = row[t.key];
+        if (s.status !== 'normal' || s.existingId) continue;
+        if (existingMap[existingKey(row.date, s.shift, t.type)]) {
+          blockedCount++;
+          continue;
         }
-        return updated;
-      };
-
-      const applyToEvening = (s: ShiftData): ShiftData => {
-        if (s.existingId || s.status !== 'normal') return s;
-        const updated = { ...s, milkType: 'buffalo' as MilkType, rate: defaultBuffaloRate, pricingMethod: defaultPricingMethod };
-        if (defaultPricingMethod === 'by_quantity') {
-          updated.quantity = defaultBuffaloValue;
-          updated.amount   = bufVal > 0 && bufRate > 0 ? String(Math.round(bufVal * bufRate)) : '';
-        } else {
-          updated.amount = defaultBuffaloValue; updated.quantity = ''; updated.rate = '';
-        }
-        return updated;
-      };
-
-      setRows(prev => prev.map(row => {
-        if (!row.selected) return row;
-        return {
-          ...row,
-          morning: applyToMorning(row.morning),
-          evening: applyToEvening(row.evening),
-        };
-      }));
-    } else {
-      // Single milk type mode
-      const val  = parseFloat(defaultValue) || 0;
-      const rate = parseFloat(defaultRate)  || 0;
-
-      const applyToShift = (s: ShiftData): ShiftData => {
-        if (s.existingId || s.status !== 'normal') return s;
-        const updated = { ...s, milkType: defaultMilkType, rate: defaultRate, pricingMethod: defaultPricingMethod };
-        if (defaultPricingMethod === 'by_quantity') {
-          updated.quantity = defaultValue;
-          updated.amount   = val > 0 && rate > 0 ? String(Math.round(val * rate)) : '';
-        } else {
-          updated.amount = defaultValue; updated.quantity = ''; updated.rate = '';
-        }
-        return updated;
-      };
-
-      setRows(prev => prev.map(row => {
-        if (!row.selected) return row;
-        return {
-          ...row,
-          morning: applyShift === 'morning' ? applyToShift(row.morning) : row.morning,
-          evening: applyShift === 'evening' ? applyToShift(row.evening) : row.evening,
-        };
-      }));
+        filledCount++;
+      }
     }
 
-    toast.success(`Applied defaults to ${countSelected} selected rows.`);
+    setRows(prev => prev.map(row => {
+      if (!row.selected) return row;
+      const updatedRow = { ...row };
+      for (const t of targetsForRow(row)) {
+        const s = row[t.key];
+        if (s.status !== 'normal' || s.existingId) continue;
+        const collisionId = existingMap[existingKey(row.date, s.shift, t.type)] ?? null;
+        if (collisionId) {
+          // A saved entry exists for this date/shift/milk type — mark it so the
+          // user sees it will be skipped instead of silently overwriting it.
+          updatedRow[t.key] = { ...s, milkType: t.type, rate: t.rate, existingId: collisionId };
+          continue;
+        }
+        updatedRow[t.key] = {
+          ...s,
+          milkType: t.type,
+          pricingMethod: defaultPricingMethod,
+          rate: t.rate,
+          quantity: defaultPricingMethod === 'by_quantity' ? t.value : '',
+          amount: defaultPricingMethod === 'by_amount' ? t.value : '',
+          existingId: null,
+        };
+      }
+      return updatedRow;
+    }));
+
+    if (filledCount === 0) {
+      toast.info(
+        blockedCount > 0
+          ? 'Nothing filled: those cells already have saved entries (marked EXISTS).'
+          : 'Nothing filled: no selected rows with Normal status were available.'
+      );
+      return;
+    }
+    const cellWord = filledCount === 1 ? 'entry' : 'entries';
+    const skippedNote = blockedCount > 0 ? ` ${blockedCount} already existed and were skipped.` : '';
+    toast.success(`Filled ${filledCount} ${cellWord} across ${selectedRows.length} selected row${selectedRows.length === 1 ? '' : 's'}.${skippedNote}`);
   };
 
   // ── Load month: generate rows + check existing ──────────────────────────────
   const loadMonth = async () => {
     if (!selectedCustId) { toast.error('Please select a customer first.'); return; }
+    if (!currentUser) { toast.error('Please sign in again.'); return; }
+    if (!selectedCust) { toast.error('Customer not found. Please refresh.'); return; }
     setIsLoading(true);
     try {
       const daysInMonth = getDaysInMonth(year, month);
       const startDate = makeDateStr(year, month, 1);
       const endDate   = makeDateStr(year, month, daysInMonth);
 
-      // Fetch existing entries for this customer + month
+      // Fetch live (non-deleted) entries for this user's customer + month
       const supabase = createClient();
       const { data: existing, error } = await supabase
         .from('milk_entries')
         .select('id, date, shift, milk_type')
+        .eq('user_id', currentUser.id)
         .eq('customer_id', selectedCustId)
         .gte('date', startDate)
-        .lte('date', endDate);
+        .lte('date', endDate)
+        .is('deleted_at', null);
 
-      if (error) throw new Error(error.message);
+      if (error) {
+        console.error('Load month existing entries failed:', error.message);
+        throw new Error('Could not load existing entries. Please try again.');
+      }
 
-      // Build lookup: "YYYY-MM-DD-shift-milk_type" → id
-      const existingMap: Record<string, string> = {};
+      const map: Record<string, string> = {};
       (existing ?? []).forEach(e => {
-        existingMap[`${e.date}-${e.shift}-${e.milk_type}`] = e.id;
+        map[existingKey(e.date, e.shift, e.milk_type)] = e.id;
       });
+      setExistingMap(map);
 
-      // Generate one row per day
+      const both = defaultMilkType === 'both';
+      const singleType = (both ? 'cow' : defaultMilkType) as CellMilkType;
+      const morningType: CellMilkType = both ? 'cow' : singleType;
+      const eveningType: CellMilkType = both ? 'buffalo' : singleType;
+      const morningRate = both ? defaultCowRate : defaultRate;
+      const eveningRate = both ? defaultBuffaloRate : defaultRate;
+
+      // Generate one row per day; each cell saves under its own shift.
       const newRows: DayRow[] = [];
-
       for (let day = 1; day <= daysInMonth; day++) {
         const dateStr   = makeDateStr(year, month, day);
-        const dayOfWeek = new Date(dateStr).getDay(); // 0=Sun
-        const isWeekend = dayOfWeek === 0;
-
+        const dayOfWeek = new Date(dateStr + 'T00:00:00').getDay(); // 0=Sun, local-safe parse
         newRows.push({
           date: dateStr,
           dayNum: day,
           dayName: DAY_NAMES[dayOfWeek],
           morning: makeDefaultShift(
-            defaultMilkType === 'both' ? 'cow' : defaultMilkType,
-            defaultMilkType === 'both' ? defaultCowRate : defaultRate,
-            existingMap[`${dateStr}-${applyShift}-${defaultMilkType === 'both' ? 'cow' : defaultMilkType}`] ?? null,
-            isWeekend,
+            'morning',
+            morningType,
+            morningRate,
+            map[existingKey(dateStr, 'morning', morningType)] ?? null,
           ),
           evening: makeDefaultShift(
-            defaultMilkType === 'both' ? 'buffalo' : defaultMilkType,
-            defaultMilkType === 'both' ? defaultBuffaloRate : defaultRate,
-            existingMap[`${dateStr}-${applyShift}-${defaultMilkType === 'both' ? 'buffalo' : defaultMilkType}`] ?? null,
-            isWeekend,
+            'evening',
+            eveningType,
+            eveningRate,
+            map[existingKey(dateStr, 'evening', eveningType)] ?? null,
           ),
           remarks: '',
           selected: false,
@@ -637,9 +760,9 @@ export default function BulkHistoricalEntryPage() {
       setRows(newRows);
       setIsMonthLoaded(true);
 
-      const dupCount = Object.keys(existingMap).length;
+      const dupCount = Object.keys(map).length;
       if (dupCount > 0) {
-        toast.warning(`${dupCount} existing entr${dupCount === 1 ? 'y' : 'ies'} found — highlighted in amber. They will be skipped.`);
+        toast.warning(`${dupCount} existing entr${dupCount === 1 ? 'y' : 'ies'} found — highlighted as EXISTS. They will be skipped.`);
       } else {
         toast.success(`Loaded ${daysInMonth} days for ${MONTH_NAMES[month - 1]} ${year}.`);
       }
@@ -651,110 +774,82 @@ export default function BulkHistoricalEntryPage() {
   };
 
   // ── Build DB payload for a single shift ─────────────────────────────────────
+  // Returns null for cells that should NOT be written: unselected rows, existing
+  // cells, non-normal statuses, missing amount/qty, or a missing/invalid rate.
+  // (Never writes placeholder 0 L rows; never fakes a rate when rate is 0.)
   const buildPayload = (
     row: DayRow,
     shiftKey: 'morning' | 'evening',
-  ): { customer_id: string; user_id: string; date: string; shift: string; quantity: number; rate_applied: number; milk_type: string } | null => {
+    force = false,
+  ): BulkMilkRecord | null => {
     if (!currentUser || !selectedCust) return null;
     const s = row[shiftKey] as ShiftData;
+    if (s.existingId || s.status !== 'normal') return null;
+    if (!force && !row.selected) return null;
 
-    // Skip: existing or non-normal status
-    if (s.existingId) return null;
-    if (s.status !== 'normal') return null;
-
-    // If row is not selected/ticked, save entry as zero (0 liters)
-    if (!row.selected) {
-      let rate = parseFloat(s.rate);
-      if (isNaN(rate) || rate <= 0) {
-        if (s.milkType === 'cow') {
-          rate = parseFloat(defaultCowRate) || parseFloat(defaultRate) || selectedCust.rateCow || selectedCust.rate || 0;
-        } else if (s.milkType === 'buffalo') {
-          rate = parseFloat(defaultBuffaloRate) || parseFloat(defaultRate) || selectedCust.rateBuffalo || selectedCust.rate || 0;
-        } else {
-          rate = parseFloat(defaultRate) || selectedCust.rate || 0;
-        }
-      }
-      return {
-        customer_id: selectedCustId,
-        user_id: currentUser.id,
-        date: row.date,
-        shift: applyShift,
-        quantity: 0,
-        rate_applied: rate,
-        milk_type: s.milkType,
-      };
-    }
+    const milkType: CellMilkType = s.milkType;
+    const rate = parseFloat(s.rate);
+    if (!Number.isFinite(rate) || rate <= 0) return null;
 
     if (s.pricingMethod === 'by_quantity') {
-      const qty  = parseFloat(s.quantity);
-      const rate = parseFloat(s.rate);
-      if (!qty || isNaN(qty) || qty <= 0) return null;
-      if (!rate || isNaN(rate) || rate <= 0) return null;
+      const rawQty = parseFloat(s.quantity);
+      if (!Number.isFinite(rawQty) || rawQty <= 0) return null;
+      const p = computeMilkPricing('liters', rawQty, rate);
+      if (p.error) return null;
       return {
         customer_id: selectedCustId,
         user_id: currentUser.id,
         date: row.date,
-        shift: applyShift,
-        quantity: qty,
-        rate_applied: rate,
-        milk_type: s.milkType,
-      };
-    } else {
-      // by_amount: back-calculate quantity from amount / rate (same approach as daily entry)
-      const amt  = parseFloat(s.amount);
-      if (!amt || isNaN(amt) || amt <= 0) return null;
-      const rate = parseFloat(defaultRate) || parseFloat(s.rate) || 0;
-      if (rate <= 0) {
-        // Cannot back-calculate without a rate — store as 0 qty with the amount as rate (1 unit)
-        // This matches the "by_amount" intent by storing amt as rate_applied for qty=1
-        return {
-          customer_id: selectedCustId,
-          user_id: currentUser.id,
-          date: row.date,
-          shift: applyShift,
-          quantity: 1,
-          rate_applied: amt,
-          milk_type: s.milkType,
-        };
-      }
-      // Back-calculate liters (same approach as daily entry's "rupees" mode)
-      const qty = parseFloat((amt / rate).toFixed(3));
-      return {
-        customer_id: selectedCustId,
-        user_id: currentUser.id,
-        date: row.date,
-        shift: applyShift,
-        quantity: qty,
-        rate_applied: rate,
-        milk_type: s.milkType,
+        shift: s.shift,
+        quantity: p.liters,
+        rate_applied: p.rate,
+        milk_type: milkType,
+        pricing_method: 'quantity',
       };
     }
+
+    // by_amount: the rupee amount is authoritative; liters are derived.
+    const rawAmt = parseFloat(s.amount);
+    if (!Number.isFinite(rawAmt) || rawAmt <= 0) return null;
+    const p = computeMilkPricing('rupees', rawAmt, rate);
+    if (p.error) return null;
+    return {
+      customer_id: selectedCustId,
+      user_id: currentUser.id,
+      date: row.date,
+      shift: s.shift,
+      quantity: p.liters,
+      rate_applied: p.rate,
+      milk_type: milkType,
+      pricing_method: 'amount',
+      entered_amount: p.amount,
+    };
   };
 
   // ── Count saveable entries ──────────────────────────────────────────────────
-  const countSaveable = (rowList: DayRow[]) => {
+  const countSaveable = (rowList: DayRow[], force = false) => {
     let n = 0;
     for (const row of rowList) {
-      if (buildPayload(row, 'morning')) n++;
-      if (buildPayload(row, 'evening')) n++;
+      if (buildPayload(row, 'morning', force)) n++;
+      if (buildPayload(row, 'evening', force)) n++;
     }
     return n;
   };
 
   // ── Perform save ────────────────────────────────────────────────────────────
-  const performSave = async (rowList: DayRow[]) => {
+  const performSave = async (rowList: DayRow[], force = false) => {
     if (!currentUser || !selectedCust) {
       toast.error('Authentication error. Please refresh.'); return;
     }
 
     const records = rowList.flatMap(row => {
-      const m = buildPayload(row, 'morning');
-      const e = buildPayload(row, 'evening');
-      return [m, e].filter(Boolean) as NonNullable<ReturnType<typeof buildPayload>>[];
+      const m = buildPayload(row, 'morning', force);
+      const e = buildPayload(row, 'evening', force);
+      return [m, e].filter(Boolean) as BulkMilkRecord[];
     });
 
     if (records.length === 0) {
-      toast.info('No valid entries to save. Fill in quantity/amount fields for normal-status rows.');
+      toast.info('No valid entries to save. Enter quantity/amount (and a rate above ₹0) on Normal-status rows first.');
       setShowConfirm(null); return;
     }
 
@@ -764,26 +859,74 @@ export default function BulkHistoricalEntryPage() {
 
     try {
       const supabase = createClient();
+      const toInsert = (list: BulkMilkRecord[]) =>
+        list.map(r => {
+          if (!bulkEnteredAmountColumnAvailable || r.entered_amount == null) {
+            const { entered_amount: _drop, ...rest } = r;
+            return rest;
+          }
+          return r;
+        });
 
-      // Batch insert — Supabase treats this as atomic at the DB level
       setSaveProgress(30);
-      const { data: inserted, error } = await supabase
+      let { data: inserted, error } = await supabase
         .from('milk_entries')
-        .insert(records)
-        .select('id');
+        .insert(toInsert(records))
+        .select('id, date, shift, milk_type');
 
-      if (error) throw new Error(`Database error: ${error.message}`);
+      let columnMissing = false;
+      if (error && bulkEnteredAmountColumnAvailable && isMissingEnteredAmountColumn(error)) {
+        // DB migration not applied yet → retry without entered_amount.
+        bulkEnteredAmountColumnAvailable = false;
+        columnMissing = true;
+        const retry = await supabase
+          .from('milk_entries')
+          .insert(toInsert(records))
+          .select('id, date, shift, milk_type');
+        inserted = retry.data;
+        error = retry.error;
+      }
+      if (error) {
+        console.error('Bulk milk insert failed:', error.message);
+        throw new Error(`Could not save entries: ${error.message}`);
+      }
       setSaveProgress(70);
 
+      // Mark only the saved cells as existing; every other unsaved edit stays put.
+      const savedByKey = new Map<string, string>();
+      (inserted ?? []).forEach((r: any) => {
+        savedByKey.set(existingKey(r.date, r.shift, r.milk_type), r.id);
+      });
+      setExistingMap(prev => {
+        const next = { ...prev };
+        savedByKey.forEach((id, key) => { next[key] = id; });
+        return next;
+      });
+      setRows(prev => prev.map(row => {
+        const updateCell = (cell: ShiftData): ShiftData => {
+          const id = savedByKey.get(existingKey(row.date, cell.shift, cell.milkType));
+          return id ? { ...cell, existingId: id } : cell;
+        };
+        return { ...row, morning: updateCell(row.morning), evening: updateCell(row.evening) };
+      }));
+
       // Refresh global store so dashboard / reports / billing update
-      await fetchData();
+      try {
+        await fetchData();
+      } catch (refreshErr) {
+        console.error('Store refresh after bulk save failed:', refreshErr);
+      }
       setSaveProgress(100);
 
       const savedCount = inserted?.length ?? 0;
       toast.success(`✓ Saved ${savedCount} entr${savedCount === 1 ? 'y' : 'ies'} for ${selectedCust.name} — ${MONTH_NAMES[month - 1]} ${year}`);
-
-      // Reload month to refresh duplicate markers
-      await loadMonth();
+      const hadAmountRows = records.some(r => r.pricing_method === 'amount');
+      if (hadAmountRows && (columnMissing || !bulkEnteredAmountColumnAvailable)) {
+        toast.warning(
+          'Fixed ₹ amounts were saved as approximate liters × rate because the database update for exact rupee amounts has not been applied yet.',
+          { duration: 8000 }
+        );
+      }
     } catch (err: any) {
       toast.error(err.message || 'Failed to save. Please try again.');
     } finally {
@@ -794,7 +937,7 @@ export default function BulkHistoricalEntryPage() {
 
   const handleSaveAll = () => {
     if (countSaveable(rows) === 0) {
-      toast.info('No valid entries to save. Enter quantity/amount in at least one row.'); return;
+      toast.info('No valid entries to save. Tick rows (or edit a cell) and fill quantity/amount first.'); return;
     }
     setShowConfirm('all');
   };
@@ -809,10 +952,10 @@ export default function BulkHistoricalEntryPage() {
   };
 
   const handleSaveRow = (idx: number) => {
-    if (countSaveable([rows[idx]]) === 0) {
-      toast.info('No valid entry in this row. Add quantity or amount first.'); return;
+    if (countSaveable([rows[idx]], true) === 0) {
+      toast.info('No valid entry in this row. Add quantity/amount and a rate first.'); return;
     }
-    performSave([rows[idx]]);
+    performSave([rows[idx]], true);
   };
 
   const confirmSave = () => {
@@ -837,56 +980,130 @@ export default function BulkHistoricalEntryPage() {
       toast.info('No existing saved entries found in the selected rows.');
       return;
     }
-    
+    if (!currentUser) { toast.error('Please sign in again.'); return; }
+
     setIsDeleting(true);
     setShowDeleteConfirm(false);
-    
+
     try {
       const supabase = createClient();
-      
-      // 1. Verify if any of the entries belong to finalized bills
+
+      // 1. Verify whether any entries belong to a finalized bill
       const { data: lineItems, error: lineErr } = await supabase
         .from('bill_line_items')
         .select('bill_id')
         .in('milk_entry_id', ids);
-        
-      if (lineErr) throw new Error(lineErr.message);
-      
+
+      if (lineErr) {
+        console.error('Delete line-item lookup failed:', lineErr.message);
+        throw new Error('Could not check linked bills. Please try again.');
+      }
+
       if (lineItems && lineItems.length > 0) {
-        const billIds = lineItems.map(item => item.bill_id);
+        const billIds = Array.from(new Set(lineItems.map(item => item.bill_id)));
         const { data: bills, error: billsErr } = await supabase
           .from('bills')
           .select('status, bill_number')
           .in('id', billIds)
           .is('deleted_at', null);
-          
-        if (billsErr) throw new Error(billsErr.message);
-        
+
+        if (billsErr) {
+          console.error('Delete bill lookup failed:', billsErr.message);
+          throw new Error('Could not check linked bills. Please try again.');
+        }
+
         const finalizedStatuses = ['sent', 'paid', 'partially_paid', 'overdue'];
         const finalizedBill = bills?.find(b => finalizedStatuses.includes(b.status));
-        
+
         if (finalizedBill) {
           throw new Error(`Cannot delete: Some selected entries belong to a finalized bill (${finalizedBill.bill_number}). Finalized bills must be reopened or cancelled first.`);
         }
-        
-        // Delete drafts line item associations
-        await supabase
+
+        // 2. Unlink draft bill line items, then recalculate affected draft bills
+        const { error: unlinkErr } = await supabase
           .from('bill_line_items')
           .delete()
           .in('milk_entry_id', ids);
+
+        if (unlinkErr) {
+          console.error('Delete bill line items failed:', unlinkErr.message);
+          throw new Error('Could not unlink entries from draft bills. Please try again.');
+        }
+
+        for (const billId of billIds) {
+          const { data: remaining, error: remErr } = await supabase
+            .from('bill_line_items')
+            .select('quantity, amount')
+            .eq('bill_id', billId);
+          if (remErr) {
+            console.error('Recalculate bill line items failed:', remErr.message);
+            throw new Error('Entries were removed from the draft bill, but its totals could not be recalculated. Please check the Billing page.');
+          }
+          const newQty = roundQuantity((remaining ?? []).reduce((sum, item) => sum + Number(item.quantity || 0), 0));
+          const newAmt = roundRupees((remaining ?? []).reduce((sum, item) => sum + Number(item.amount || 0), 0));
+
+          const { data: billRow, error: billReadErr } = await supabase
+            .from('bills')
+            .select('balance_forward')
+            .eq('id', billId)
+            .single();
+          if (billReadErr) {
+            console.error('Read draft bill for recalculation failed:', billReadErr.message);
+            throw new Error('Entries were removed from the draft bill, but its totals could not be recalculated. Please check the Billing page.');
+          }
+          const balanceForward = roundRupees(Number(billRow?.balance_forward || 0));
+
+          const { error: billUpdErr } = await supabase
+            .from('bills')
+            .update({
+              total_quantity: newQty,
+              total_amount: newAmt,
+              net_payable: roundRupees(newAmt + balanceForward),
+            })
+            .eq('id', billId);
+          if (billUpdErr) {
+            console.error('Update draft bill totals failed:', billUpdErr.message);
+            throw new Error('Entries were removed from the draft bill, but its totals could not be recalculated. Please check the Billing page.');
+          }
+        }
       }
-      
-      // 2. Perform the batch deletion
+
+      // 3. Perform the batch deletion (scoped to the signed-in user)
       const { error: delErr } = await supabase
         .from('milk_entries')
         .delete()
-        .in('id', ids);
-        
-      if (delErr) throw new Error(delErr.message);
-      
-      await fetchData();
-      toast.success(`Successfully deleted ${ids.length} entries.`);
-      await loadMonth();
+        .in('id', ids)
+        .eq('user_id', currentUser.id);
+
+      if (delErr) {
+        console.error('Delete milk entries failed:', delErr.message);
+        throw new Error('Could not delete the selected entries. Please try again.');
+      }
+
+      // Update the grid in place so any other unsaved edits are preserved.
+      const deletedSet = new Set(ids);
+      setExistingMap(prev => {
+        const next = { ...prev };
+        for (const [key, value] of Object.entries(next)) {
+          if (deletedSet.has(value)) delete next[key];
+        }
+        return next;
+      });
+      setRows(prev => prev.map(row => {
+        if (!row.selected) return row;
+        const clearCell = (cell: ShiftData): ShiftData =>
+          cell.existingId && deletedSet.has(cell.existingId)
+            ? { ...cell, existingId: null, quantity: '', amount: '', status: 'normal' as EntryStatus }
+            : cell;
+        return { ...row, selected: false, morning: clearCell(row.morning), evening: clearCell(row.evening) };
+      }));
+
+      try {
+        await fetchData();
+      } catch (refreshErr) {
+        console.error('Store refresh after bulk delete failed:', refreshErr);
+      }
+      toast.success(`Deleted ${ids.length} entr${ids.length === 1 ? 'y' : 'ies'}. Balances and draft bills were recalculated.`);
     } catch (err: any) {
       toast.error(err.message || 'Failed to delete entries.');
     } finally {
@@ -1039,13 +1256,28 @@ export default function BulkHistoricalEntryPage() {
               <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Default Milk Type</label>
               <select
                 value={defaultMilkType}
-                onChange={e => setDefaultMilkType(e.target.value as any)}
-                className="mt-1 block px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
+                onChange={e => {
+                  const next = e.target.value as MilkType;
+                  setDefaultMilkType(next);
+                  if (next === 'cow') setDefaultRate(customerRateForMilkType(selectedCust, 'cow'));
+                  else if (next === 'buffalo') setDefaultRate(customerRateForMilkType(selectedCust, 'buffalo'));
+                  else if (next === 'mixed') setDefaultRate(String(selectedCust?.rate || ''));
+                }}
+                disabled={!selectedCust}
+                className="mt-1 block px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none disabled:opacity-60"
               >
-                <option value="cow">🐄 Cow</option>
-                <option value="buffalo">🐃 Buffalo</option>
-                <option value="mixed">🥛 Mixed</option>
-                <option value="both">🥛 Both (Cow & Buffalo)</option>
+                {selectedCust?.milkType === 'both' ? (
+                  <>
+                    <option value="both">🥛 Both (Cow & Buffalo)</option>
+                    <option value="cow">🐄 Cow</option>
+                    <option value="buffalo">🐃 Buffalo</option>
+                    <option value="mixed">🥛 Mixed</option>
+                  </>
+                ) : (
+                  <option value={defaultMilkType === 'both' ? 'cow' : defaultMilkType}>
+                    {defaultMilkType === 'buffalo' ? '🐃 Buffalo' : defaultMilkType === 'mixed' ? '🥛 Mixed' : '🐄 Cow'}
+                  </option>
+                )}
               </select>
             </div>
             
@@ -1070,14 +1302,14 @@ export default function BulkHistoricalEntryPage() {
                     <div className="text-[9px] text-slate-400 font-semibold uppercase mb-0.5">
                       {defaultPricingMethod === 'by_quantity' ? 'Qty (L)' : 'Amount (₹)'}
                     </div>
-                    <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.1' : '1'} min="0"
+                    <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.001' : '0.01'} min="0"
                       value={defaultCowValue} onChange={e => setDefaultCowValue(e.target.value)}
                       placeholder={defaultPricingMethod === 'by_quantity' ? '2.5' : '150'}
                       className="block w-20 px-2 py-1.5 bg-white dark:bg-slate-800 border border-blue-200 dark:border-blue-800 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
                   </div>
                   {defaultPricingMethod === 'by_quantity' && defaultCowValue && defaultCowRate && (
                     <div className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
-                      = ₹{Math.round(parseFloat(defaultCowValue) * parseFloat(defaultCowRate))}
+                      = ₹{formatMoney(roundRupees((parseFloat(defaultCowValue) || 0) * (parseFloat(defaultCowRate) || 0)))}
                     </div>
                   )}
                 </div>
@@ -1102,14 +1334,14 @@ export default function BulkHistoricalEntryPage() {
                     <div className="text-[9px] text-slate-400 font-semibold uppercase mb-0.5">
                       {defaultPricingMethod === 'by_quantity' ? 'Qty (L)' : 'Amount (₹)'}
                     </div>
-                    <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.1' : '1'} min="0"
+                    <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.001' : '0.01'} min="0"
                       value={defaultBuffaloValue} onChange={e => setDefaultBuffaloValue(e.target.value)}
                       placeholder={defaultPricingMethod === 'by_quantity' ? '2.0' : '140'}
                       className="block w-20 px-2 py-1.5 bg-white dark:bg-slate-800 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500" />
                   </div>
                   {defaultPricingMethod === 'by_quantity' && defaultBuffaloValue && defaultBuffaloRate && (
                     <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                      = ₹{Math.round(parseFloat(defaultBuffaloValue) * parseFloat(defaultBuffaloRate))}
+                      = ₹{formatMoney(roundRupees((parseFloat(defaultBuffaloValue) || 0) * (parseFloat(defaultBuffaloRate) || 0)))}
                     </div>
                   )}
                 </div>
@@ -1129,7 +1361,7 @@ export default function BulkHistoricalEntryPage() {
                   <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
                     {defaultPricingMethod === 'by_quantity' ? 'Liters (L)' : 'Amount (₹)'}
                   </label>
-                  <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.1' : '1'} min="0"
+                  <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.001' : '0.01'} min="0"
                     value={defaultValue} onChange={e => setDefaultValue(e.target.value)}
                     placeholder={defaultPricingMethod === 'by_quantity' ? 'e.g. 2.5' : 'e.g. 150'}
                     className="mt-1 block w-28 px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
@@ -1160,10 +1392,12 @@ export default function BulkHistoricalEntryPage() {
               <select
                 value={applyShift}
                 onChange={e => setApplyShift(e.target.value as any)}
-                className="mt-1 block px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
+                disabled={defaultMilkType === 'both'}
+                title={defaultMilkType === 'both' ? 'Both mode fills Cow → Morning and Buffalo → Evening' : undefined}
+                className="mt-1 block px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none disabled:opacity-60"
               >
-                <option value="morning">☀️ Morning {defaultMilkType === 'both' ? '(Both Cow & Buffalo)' : 'Only'}</option>
-                <option value="evening">🌙 Evening {defaultMilkType === 'both' ? '(Both Cow & Buffalo)' : 'Only'}</option>
+                <option value="morning">☀️ Morning {defaultMilkType === 'both' ? '(Cow)' : 'Only'}</option>
+                <option value="evening">🌙 Evening {defaultMilkType === 'both' ? '(Buffalo)' : 'Only'}</option>
               </select>
             </div>
 
@@ -1217,9 +1451,9 @@ export default function BulkHistoricalEntryPage() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[
               { label: 'Days Filled',    value: stats.filledDays,             sub: `of ${rows.length}`,   color: 'text-blue-600 dark:text-blue-400'    },
-              { label: 'Cow Total',      value: `₹${stats.morningTotal}`,     sub: 'amount',               color: 'text-amber-600 dark:text-amber-400'  },
-              { label: 'Buffalo Total',  value: `₹${stats.eveningTotal}`,     sub: 'amount',               color: 'text-indigo-600 dark:text-indigo-400' },
-              { label: 'Grand Total',    value: `₹${stats.morningTotal + stats.eveningTotal}`, sub: 'this month', color: 'text-emerald-600 dark:text-emerald-400' },
+              { label: 'Morning Total',  value: `₹${formatMoney(stats.morningTotal)}`, sub: 'this month',   color: 'text-amber-600 dark:text-amber-400'  },
+              { label: 'Evening Total',  value: `₹${formatMoney(stats.eveningTotal)}`, sub: 'this month',   color: 'text-indigo-600 dark:text-indigo-400' },
+              { label: 'Grand Total',    value: `₹${formatMoney(roundRupees(stats.morningTotal + stats.eveningTotal))}`, sub: 'morning + evening', color: 'text-emerald-600 dark:text-emerald-400' },
             ].map(s => (
               <div key={s.label} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-3 text-center">
                 <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">{s.label}</p>
@@ -1249,7 +1483,7 @@ export default function BulkHistoricalEntryPage() {
                     </h3>
                     <p className="text-[10px] text-slate-400 mt-0.5">
                       {saveableTotal} new entr{saveableTotal === 1 ? 'y' : 'ies'} ready to save
-                      {stats.dupCount > 0 && ` · ${stats.dupCount} existing (amber) will be skipped`}
+                      {stats.dupCount > 0 && ` · ${stats.dupCount} existing (EXISTS) will be skipped`}
                     </p>
                   </div>
                 </div>
@@ -1282,10 +1516,10 @@ export default function BulkHistoricalEntryPage() {
                       </th>
                       <th className="py-2 px-3 text-left w-24">Date</th>
                       <th className="py-2 px-3 text-left">
-                        <div className="flex items-center gap-1"><Sun className="w-3 h-3 text-amber-500" /> Cow</div>
+                        <div className="flex items-center gap-1"><Sun className="w-3 h-3 text-amber-500" /> Morning {defaultMilkType === 'both' ? '· Cow' : ''}</div>
                       </th>
                       <th className="py-2 px-3 text-left">
-                        <div className="flex items-center gap-1"><Moon className="w-3 h-3 text-indigo-500" /> Buffalo</div>
+                        <div className="flex items-center gap-1"><Moon className="w-3 h-3 text-indigo-500" /> Evening {defaultMilkType === 'both' ? '· Buffalo' : ''}</div>
                       </th>
                       <th className="py-2 px-3 text-left w-28">Remarks</th>
                       <th className="py-2 pr-5 text-right w-20">Save Row</th>
@@ -1324,6 +1558,7 @@ export default function BulkHistoricalEntryPage() {
                             shiftKey="morning"
                             onChange={(field, value) => updateShift(idx, 'morning', field, value)}
                             disabled={isSaving}
+                            allowedMilkTypes={allowedCellTypes}
                           />
                         </td>
 
@@ -1334,6 +1569,7 @@ export default function BulkHistoricalEntryPage() {
                             shiftKey="evening"
                             onChange={(field, value) => updateShift(idx, 'evening', field, value)}
                             disabled={isSaving}
+                            allowedMilkTypes={allowedCellTypes}
                           />
                         </td>
 
@@ -1389,6 +1625,7 @@ export default function BulkHistoricalEntryPage() {
                   onUpdateShift={updateShift}
                   onUpdateRow={updateRow}
                   disabled={isSaving}
+                  allowedMilkTypes={allowedCellTypes}
                 />
               ))}
             </div>

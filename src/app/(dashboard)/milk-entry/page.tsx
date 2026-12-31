@@ -1,13 +1,23 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { DashboardLayoutShell } from '@/components/layout';
 import { Card, Badge, Button, Input } from '@/components/ui';
 import { Milk, ClipboardCheck, History, AlertCircle, Trash2, Loader2, MessageSquare, CheckCircle2 } from 'lucide-react';
-import { useAppStore, MilkType } from '@/lib/store';
-import { toLocalDateString } from '@/lib/utils';
+import { useAppStore, MilkType, MilkEntryFormData } from '@/lib/store';
+import { toLocalDateString, roundRupees } from '@/lib/utils';
+import {
+  computeMilkPricing,
+  priceLiters,
+  describeEntry,
+  formatLiterInput,
+  formatRupeeInput,
+  EntryPricingMode,
+  MilkPricing,
+} from '@/lib/milk';
+import { sendPaymentThanksWhatsApp, sendNoMilkWhatsApp } from '@/lib/whatsapp';
 import { toast } from 'sonner';
 
 const SHIFT_BADGE: Record<string, 'primary' | 'warning'> = { morning: 'primary', evening: 'warning' };
@@ -27,13 +37,16 @@ export default function MilkEntryPage() {
 
   const [customerId, setCustomerId] = useState('');
   const [quantity, setQuantity] = useState('');
-  const [entryMode, setEntryMode] = useState<'liters' | 'rupees'>('liters');
+  const [entryMode, setEntryMode] = useState<EntryPricingMode>('liters');
   const [shift, setShift] = useState<'morning' | 'evening'>('morning');
   const [date, setDate] = useState(''); // Initialized in useEffect to avoid hydration mismatch
   const [entryMilkType, setEntryMilkType] = useState<'cow' | 'buffalo'>('cow');
   const [isSaving, setIsSaving] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const [paymentAmount, setPaymentAmount] = useState<number>(0);
+  const [paymentAmount, setPaymentAmount] = useState('');
+  // Snapshot of the milk pricing when the "Paid" modal was opened, so the
+  // payment stays tied to what the shopkeeper saw even if the form changes.
+  const [spotPricing, setSpotPricing] = useState<MilkPricing | null>(null);
 
   useEffect(() => {
     setDate(toLocalDateString());
@@ -67,59 +80,112 @@ export default function MilkEntryPage() {
   // Effective milk type for the entry
   const effectiveMilkType: MilkType = isBothType ? entryMilkType : (selectedCust?.milkType ?? 'cow');
 
-  const handleAsYesterday = () => {
-    if (!customerId) return;
-    const prev = milkEntries.find(e => e.customerId === customerId && e.milkType === effectiveMilkType);
-    if (prev) {
-      if (entryMode === 'liters') {
-        setQuantity(prev.quantity.toString());
-        toast.success(`Copied ${prev.quantity} L from previous entry`);
+  // Live conversion for the value currently typed in either Liters or Rupees mode.
+  const pricing = useMemo(
+    () => computeMilkPricing(entryMode, Number(quantity || 0), effectiveRate),
+    [entryMode, quantity, effectiveRate]
+  );
+  const hasInput = quantity.trim() !== '';
+
+  // Switch between liters and rupees while keeping the current value converted.
+  const handleModeChange = (nextMode: EntryPricingMode) => {
+    if (nextMode === entryMode) return;
+    const value = Number(quantity);
+    if (hasInput && Number.isFinite(value) && value > 0 && effectiveRate > 0) {
+      if (nextMode === 'rupees') {
+        const converted = priceLiters(value, effectiveRate);
+        setQuantity(converted.error ? '' : formatRupeeInput(converted.amount));
       } else {
-        const prevRs = Math.floor(prev.quantity * effectiveRate);
-        setQuantity(prevRs.toString());
-        toast.success(`Copied ₹${prevRs} from previous entry`);
+        const converted = computeMilkPricing('rupees', value, effectiveRate);
+        setQuantity(converted.error ? '' : formatLiterInput(converted.liters));
       }
+    }
+    setEntryMode(nextMode);
+  };
+
+  // Copy the most recent earlier entry for the same customer / milk type / shift.
+  const handleCopyPrevious = () => {
+    if (!customerId || !selectedCust) return;
+    const referenceDate = date || toLocalDateString();
+    const prev = milkEntries.find(
+      e =>
+        e.customerId === customerId &&
+        e.milkType === effectiveMilkType &&
+        e.shift === shift &&
+        e.date < referenceDate
+    );
+    if (!prev) {
+      toast.error(`No earlier ${shift} ${effectiveMilkType} entry found for ${selectedCust.name}.`);
+      return;
+    }
+    if (entryMode === 'liters') {
+      setQuantity(formatLiterInput(prev.quantity));
+      toast.success(`Copied ${formatLiterInput(prev.quantity)} L from ${prev.date} (${prev.shift})`);
     } else {
-      toast.error(`No previous ${effectiveMilkType} entry found`);
+      // Rupees mode copies what the customer actually paid on that entry.
+      setQuantity(formatRupeeInput(prev.amount));
+      toast.success(`Copied ₹${formatRupeeInput(prev.amount)} from ${prev.date} (${prev.shift})`);
     }
   };
 
-  // Derive liters and amount from current input based on mode
-  const derivedLiters = entryMode === 'liters'
-    ? Number(quantity)
-    : (effectiveRate > 0 ? parseFloat((Number(quantity) / effectiveRate).toFixed(3)) : 0);
-  const derivedAmount = entryMode === 'liters'
-    ? Math.floor(Number(quantity) * effectiveRate)
-    : Number(quantity);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customerId || !quantity) {
-      toast.error('Please select a customer and enter quantity.');
-      return;
+  const validateEntry = (): MilkPricing | null => {
+    if (!customerId) {
+      toast.error('Please select a customer.');
+      return null;
     }
     if (!selectedCust) {
       toast.error('Selected customer not found. Please refresh.');
-      return;
+      return null;
     }
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      toast.error('Please choose a valid date.');
+      return null;
+    }
+    if (!hasInput) {
+      toast.error(entryMode === 'rupees' ? 'Enter an amount in ₹.' : 'Enter a quantity in liters.');
+      return null;
+    }
+    const result = computeMilkPricing(entryMode, Number(quantity), effectiveRate);
+    if (result.error) {
+      toast.error(result.error);
+      return null;
+    }
+    return result;
+  };
+
+  const buildEntryPayload = (p: MilkPricing): MilkEntryFormData => ({
+    customerId,
+    customerName: selectedCust!.name,
+    date,
+    shift,
+    quantity: p.liters,
+    rate: p.rate,
+    milkType: effectiveMilkType,
+    amount: p.amount,
+    pricingMethod: p.pricingMethod,
+  });
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const p = validateEntry();
+    if (!p) return;
 
     setIsSaving(true);
     try {
-      const result = await addMilkEntry({
-        customerId,
-        customerName: selectedCust.name,
-        date,
-        shift,
-        quantity: derivedLiters,
-        rate: effectiveRate,
-        milkType: effectiveMilkType,
-        amount: derivedAmount,
-      });
-      const label = entryMode === 'liters' ? `${quantity} L` : `₹${quantity}`;
+      const result = await addMilkEntry(buildEntryPayload(p));
+      const saved = result.entry;
+      const summary = describeEntry(entryMode, saved.quantity, saved.amount, saved.rate);
+      const typeLabel = saved.pricingMethod === 'amount' ? `fixed ₹ entry at ₹${saved.rate}/L` : saved.milkType;
       if (result.updated) {
-        toast.success(`✓ Entry already existed — updated to ${label} for ${selectedCust.name} (${effectiveMilkType})`);
+        toast.success(`✓ Entry already existed — updated to ${summary} for ${saved.customerName} (${typeLabel})`);
       } else {
-        toast.success(`✓ Logged ${label} for ${selectedCust.name} (${effectiveMilkType})`);
+        toast.success(`✓ Logged ${summary} for ${saved.customerName} (${typeLabel})`);
+      }
+      if (entryMode === 'rupees' && Math.abs(saved.amount - p.amount) >= 0.005) {
+        toast.info(
+          `Ledger amount is ₹${saved.amount.toFixed(2)} (liters × rate). Run the latest database migration to store fixed rupee amounts exactly.`,
+          { duration: 8000 }
+        );
       }
       setQuantity('');
     } catch (err: any) {
@@ -130,81 +196,75 @@ export default function MilkEntryPage() {
   };
 
   const handlePaidClick = () => {
-    if (!customerId || !quantity) {
-      toast.error('Please select a customer and enter quantity.');
-      return;
-    }
-    if (!selectedCust) {
-      toast.error('Selected customer not found. Please refresh.');
-      return;
-    }
-    setPaymentAmount(derivedAmount);
+    const p = validateEntry();
+    if (!p) return;
+    setSpotPricing(p);
+    setPaymentAmount(formatRupeeInput(p.amount));
     setShowPaymentModal(true);
   };
 
+  const adjustPaymentAmount = (next: number) => {
+    setPaymentAmount(String(Math.max(0, roundRupees(next))));
+  };
+
   const handleProcessPayment = async (method: 'cash' | 'upi') => {
+    const pricingSnapshot = spotPricing;
+    const cust = selectedCust;
+    if (!pricingSnapshot || !cust) return;
+
+    const payAmount = roundRupees(Number(paymentAmount));
+    if (!Number.isFinite(payAmount) || payAmount <= 0) {
+      toast.error('Enter a payment amount greater than ₹0 (or use Save Entry to log it unpaid).');
+      return;
+    }
+
     setShowPaymentModal(false);
     setIsSaving(true);
     try {
-      // 1. Log Milk Entry
-      await addMilkEntry({
-        customerId,
-        customerName: selectedCust!.name,
-        date,
-        shift,
-        quantity: derivedLiters,
-        rate: effectiveRate,
-        milkType: effectiveMilkType,
-        amount: derivedAmount,
-      });
+      // 1. Log (or update) the milk entry using the pricing captured when the modal opened.
+      await addMilkEntry({ ...buildEntryPayload(pricingSnapshot), customerId: cust.id, customerName: cust.name });
 
-      await addPayment({
-        customerId,
-        customerName: selectedCust!.name,
-        amount: paymentAmount,
-        date,
-        method,
-      });
+      // 2. Record the spot payment. If this fails, the milk entry stays saved and
+      //    we tell the user clearly instead of pretending nothing happened.
+      try {
+        await addPayment({
+          customerId: cust.id,
+          customerName: cust.name,
+          amount: payAmount,
+          date,
+          method,
+        });
+      } catch (payErr: any) {
+        console.error('Spot payment failed after milk entry saved:', payErr?.message ?? payErr);
+        toast.error(
+          `Milk entry saved, but the payment could not be recorded. Add the ₹${payAmount.toFixed(2)} payment from the Payments page.`
+        );
+        setQuantity('');
+        return;
+      }
 
-      const sendThanksWhatsApp = (custName: string, phone: string, amt: number, pDate: string, pMethod: string, lang: string) => {
-        const isMarathi = lang === 'marathi';
-        const businessName = (localStorage.getItem('business_name') || 'DairyLedger').trim();
-        const greeting = isMarathi
-          ? localStorage.getItem('whatsapp_greeting_mr') || 'नमस्कार'
-          : localStorage.getItem('whatsapp_greeting') || 'Hello';
-        
-        const methodLabel = pMethod === 'upi' ? 'UPI / GPay' : pMethod === 'cash' ? (isMarathi ? 'रोख (Cash)' : 'Cash') : (isMarathi ? 'बँक ट्रान्सफर' : 'Bank Transfer');
-        const formattedDate = pDate.split('-').reverse().join('-'); // DD-MM-YYYY
-        
-        const defaultTemplate = isMarathi
-          ? 'आम्हाला तुमची ₹[Amount] ची देय रक्कम [Date] रोजी [Method] द्वारे प्राप्त झाली आहे. पेमेंट केल्याबद्दल धन्यवाद!'
-          : 'We have successfully received your payment of ₹[Amount] on [Date] via [Method]. Thank you for the payment!';
-        
-        const template = isMarathi
-          ? localStorage.getItem('whatsapp_payment_thanks_mr') || defaultTemplate
-          : localStorage.getItem('whatsapp_payment_thanks') || defaultTemplate;
-
-        const bodyText = template
-          .replace('[Amount]', amt.toFixed(2))
-          .replace('[Date]', formattedDate)
-          .replace('[Method]', methodLabel);
-
-        const msg = `${greeting} ${custName},\n\n${bodyText}\n\n*${businessName}*`;
-
-        const url = `https://wa.me/91${phone.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`;
-        window.open(url, '_blank');
-      };
-
-      toast.success(`✓ Logged & Paid ₹${paymentAmount} via ${method.toUpperCase()} for ${selectedCust!.name}`, {
+      toast.success(`✓ Logged & paid ₹${payAmount.toFixed(2)} via ${method.toUpperCase()} for ${cust.name}`, {
         action: {
           label: 'Send Thanks',
-          onClick: () => sendThanksWhatsApp(selectedCust!.name, selectedCust!.phone || '', paymentAmount, date, method, selectedCust!.messageLanguage || 'english')
+          onClick: () => {
+            const opened = sendPaymentThanksWhatsApp({
+              custName: cust.name,
+              phone: cust.phone,
+              amount: payAmount,
+              date,
+              method,
+              lang: cust.messageLanguage || 'english',
+            });
+            if (!opened) {
+              toast.error('Add a valid 10-digit mobile number for this customer to send WhatsApp.');
+            }
+          },
         },
-        duration: 10000
+        duration: 10000,
       });
       setQuantity('');
     } catch (err: any) {
-      toast.error(err.message || 'Failed to process spot payment. Please try again.');
+      toast.error(err.message || 'Failed to save the milk entry. Please try again.');
     } finally {
       setIsSaving(false);
     }
@@ -226,7 +286,8 @@ export default function MilkEntryPage() {
 
   const handleQuickAdd = (val: number) => {
     const current = Number(quantity) || 0;
-    setQuantity((current + val).toString());
+    const next = current + val;
+    setQuantity(entryMode === 'liters' ? formatLiterInput(next) : String(roundRupees(next)));
   };
 
   const handleNoMilkWhatsApp = () => {
@@ -234,22 +295,14 @@ export default function MilkEntryPage() {
       toast.error('Select a customer first.');
       return;
     }
-    if (!selectedCust.phone) {
-      toast.error('Customer has no phone number.');
-      return;
+    const opened = sendNoMilkWhatsApp({
+      custName: selectedCust.name,
+      phone: selectedCust.phone,
+      lang: selectedCust.messageLanguage,
+    });
+    if (!opened) {
+      toast.error('Add a valid 10-digit mobile number for this customer to send WhatsApp.');
     }
-    const isMarathi = selectedCust.messageLanguage === 'marathi';
-    const businessName = (localStorage.getItem('business_name') || 'DairyLedger').trim();
-    const msg = isMarathi
-      ? localStorage.getItem('whatsapp_no_milk_mr') || 'तुम्ही आज दूध घेतले नाही.'
-      : localStorage.getItem('whatsapp_no_milk') || 'You did not take milk today.';
-    const greeting = isMarathi
-      ? localStorage.getItem('whatsapp_greeting_mr') || 'नमस्कार'
-      : localStorage.getItem('whatsapp_greeting') || 'Hello';
-    
-    const text = `${greeting} ${selectedCust.name},\n\n*${businessName}*\n----------------------------------------------\n${msg}\n----------------------------------------------`;
-    const url = `https://wa.me/91${selectedCust.phone.replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
-    window.open(url, '_blank');
   };
 
   const pathname = usePathname();
@@ -258,6 +311,9 @@ export default function MilkEntryPage() {
     { href: '/milk-entry',            label: 'Daily Entry' },
     { href: '/milk-entry/bulk-historical', label: 'Bulk Historical Entry' },
   ];
+
+  const paymentValue = roundRupees(Number(paymentAmount));
+  const paymentInvalid = !Number.isFinite(paymentValue) || paymentValue <= 0;
 
   return (
     <DashboardLayoutShell title="Daily Milk Entry">
@@ -305,7 +361,7 @@ export default function MilkEntryPage() {
                     <option value="">— Select customer —</option>
                     {customers.map(c => (
                       <option key={c.id} value={c.id}>
-                        {c.name} ({c.milkType === 'both' ? 'Both Types' : `${c.milkType} · ₹${c.rate}/L`})
+                        {c.name} ({c.milkType === 'both' ? `Cow ₹${c.rateCow}/L · Buffalo ₹${c.rateBuffalo}/L` : `${c.milkType} · ₹${c.rate}/L`})
                       </option>
                     ))}
                   </select>
@@ -369,7 +425,7 @@ export default function MilkEntryPage() {
                     <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 gap-0.5">
                       <button
                         type="button"
-                        onClick={() => { setEntryMode('liters'); setQuantity(''); }}
+                        onClick={() => handleModeChange('liters')}
                         className={`px-3 py-1 text-[11px] font-bold rounded-md transition-all ${
                           entryMode === 'liters'
                             ? 'bg-blue-600 text-white shadow-sm'
@@ -378,7 +434,7 @@ export default function MilkEntryPage() {
                       >L</button>
                       <button
                         type="button"
-                        onClick={() => { setEntryMode('rupees'); setQuantity(''); }}
+                        onClick={() => handleModeChange('rupees')}
                         className={`px-3 py-1 text-[11px] font-bold rounded-md transition-all ${
                           entryMode === 'rupees'
                             ? 'bg-emerald-600 text-white shadow-sm'
@@ -392,8 +448,9 @@ export default function MilkEntryPage() {
                     <div className="flex-1">
                       <input
                         type="number"
-                        step={entryMode === 'liters' ? '0.01' : '1'}
+                        step={entryMode === 'liters' ? '0.01' : '0.01'}
                         min="0"
+                        inputMode="decimal"
                         placeholder={entryMode === 'liters' ? 'e.g. 0.5' : 'e.g. 10'}
                         value={quantity}
                         onChange={e => setQuantity(e.target.value)}
@@ -406,8 +463,9 @@ export default function MilkEntryPage() {
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={handleAsYesterday}
+                        onClick={handleCopyPrevious}
                         disabled={isSaving || !customerId}
+                        title={`Copy previous ${shift} ${effectiveMilkType} entry`}
                         className="h-[38px] px-2 text-[11px] border border-blue-200 dark:border-blue-900/50 bg-blue-50/50 hover:bg-blue-100 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400 font-bold justify-center"
                       >
                         <History className="w-3.5 h-3.5 mr-1" /> Copy
@@ -416,7 +474,7 @@ export default function MilkEntryPage() {
                         type="button"
                         variant="outline"
                         onClick={handleNoMilkWhatsApp}
-                        disabled={isSaving || !customerId || !selectedCust?.phone}
+                        disabled={isSaving || !customerId}
                         className="h-[38px] px-2 text-[11px] border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 hover:bg-rose-100 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 font-bold justify-center"
                       >
                         <MessageSquare className="w-3.5 h-3.5 mr-1" /> No Milk
@@ -425,7 +483,7 @@ export default function MilkEntryPage() {
                         type="button"
                         variant="primary"
                         onClick={handlePaidClick}
-                        disabled={isSaving || !customerId || !quantity}
+                        disabled={isSaving || !customerId || !hasInput}
                         className="h-[38px] px-2 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white dark:bg-emerald-700 dark:hover:bg-emerald-800 justify-center font-bold shadow-md shadow-emerald-100 dark:shadow-none"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Paid
@@ -466,14 +524,32 @@ export default function MilkEntryPage() {
                 </div>
 
                 {/* Live Amount Preview */}
-                {customerId && quantity && effectiveRate > 0 && (
-                  <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
-                    Rate: <span className="font-semibold">₹{effectiveRate}/L</span>
-                    {' · '}
-                    {entryMode === 'liters'
-                      ? <>Qty: <span className="font-bold text-slate-800 dark:text-slate-100">{quantity} L</span> · Amount: <span className="font-bold text-slate-800 dark:text-slate-100">₹{derivedAmount}</span></>
-                      : <>Amount: <span className="font-bold text-slate-800 dark:text-slate-100">₹{quantity}</span> · Qty: <span className="font-bold text-slate-800 dark:text-slate-100">{derivedLiters} L</span></>
-                    }
+                {hasInput && effectiveRate > 0 && !pricing.error && (
+                  <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2 space-y-0.5">
+                    {entryMode === 'liters' ? (
+                      <div>
+                        Rate: <span className="font-semibold">₹{effectiveRate}/L</span>
+                        {' · '}Qty: <span className="font-bold text-slate-800 dark:text-slate-100">{formatLiterInput(pricing.liters)} L</span>
+                        {' · '}Amount: <span className="font-bold text-slate-800 dark:text-slate-100">₹{pricing.amount.toFixed(2)}</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          Amount: <span className="font-bold text-slate-800 dark:text-slate-100">₹{pricing.amount.toFixed(2)}</span>
+                          {' · '}Approx qty: <span className="font-bold text-slate-800 dark:text-slate-100">≈ {formatLiterInput(pricing.liters)} L</span>
+                          {' '}@ <span className="font-semibold">₹{effectiveRate}/L</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                          Billed exactly as ₹{pricing.amount.toFixed(2)}; liters are shown for stock records only.
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+                {hasInput && pricing.error && (
+                  <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 rounded-lg px-3 py-2 flex items-start gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                    <span>{pricing.error}</span>
                   </div>
                 )}
 
@@ -524,9 +600,19 @@ export default function MilkEntryPage() {
                             {entry.shift}
                           </Badge>
                         </td>
-                        <td className="py-3 px-3 font-medium">{entry.quantity} L</td>
+                        <td
+                          className="py-3 px-3 font-medium"
+                          title={entry.pricingMethod === 'amount' ? 'Fixed ₹ amount entry — liters are approximate' : undefined}
+                        >
+                          {entry.pricingMethod === 'amount' ? '≈ ' : ''}{formatLiterInput(entry.quantity)} L
+                        </td>
                         <td className="py-3 px-3 text-slate-500 dark:text-slate-400">₹{entry.rate}/L</td>
-                        <td className="py-3 px-3 text-right font-bold text-slate-800 dark:text-slate-100">₹{entry.amount.toFixed(2)}</td>
+                        <td className="py-3 px-3 text-right font-bold text-slate-800 dark:text-slate-100">
+                          ₹{entry.amount.toFixed(2)}
+                          {entry.pricingMethod === 'amount' && (
+                            <span className="ml-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400">FIXED ₹</span>
+                          )}
+                        </td>
                         <td className="py-3 px-3 text-center">
                           <button
                             onClick={() => setEntryToDelete(entry.id)}
@@ -591,7 +677,7 @@ export default function MilkEntryPage() {
       )}
 
       {/* Payment Mode Selection Modal Overlay */}
-      {showPaymentModal && (
+      {showPaymentModal && spotPricing && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs">
           <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-5 animate-slide-up">
             <div className="text-center space-y-1">
@@ -605,20 +691,35 @@ export default function MilkEntryPage() {
             <div className="flex items-center justify-center gap-4 py-2 border-y border-slate-100 dark:border-slate-800">
               <button 
                 type="button"
-                onClick={() => setPaymentAmount(prev => Math.max(0, prev - 1))}
+                onClick={() => adjustPaymentAmount(paymentValue - 1)}
                 className="w-10 h-10 rounded-xl border border-slate-250 dark:border-slate-700 flex items-center justify-center font-extrabold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-lg transition-colors cursor-pointer"
               >
                 -
               </button>
-              <div className="text-center min-w-[100px]">
-                <span className="text-2xl font-black text-slate-800 dark:text-slate-100">₹{paymentAmount}</span>
-                <p className="text-[10px] text-slate-400 dark:text-slate-550 mt-0.5">
-                  Milk cost: ₹{Math.round(Number(quantity) * effectiveRate)}
+              <div className="text-center min-w-[110px]">
+                <div className="flex items-center justify-center gap-1">
+                  <span className="text-2xl font-black text-slate-800 dark:text-slate-100">₹</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={paymentAmount}
+                    onChange={e => setPaymentAmount(e.target.value)}
+                    aria-label="Payment amount in rupees"
+                    className="w-24 text-center text-2xl font-black text-slate-800 dark:text-slate-100 bg-transparent border-b border-dashed border-slate-300 dark:border-slate-600 focus:outline-none focus:border-emerald-500 py-0.5"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-400 dark:text-slate-550 mt-1">
+                  Milk cost: ₹{spotPricing.amount.toFixed(2)}{' '}
+                  {spotPricing.mode === 'rupees'
+                    ? `(fixed ₹, ≈ ${formatLiterInput(spotPricing.liters)} L @ ₹${spotPricing.rate}/L)`
+                    : `(${formatLiterInput(spotPricing.liters)} L × ₹${spotPricing.rate}/L)`}
                 </p>
               </div>
               <button 
                 type="button"
-                onClick={() => setPaymentAmount(prev => prev + 1)}
+                onClick={() => adjustPaymentAmount(paymentValue + 1)}
                 className="w-10 h-10 rounded-xl border border-slate-250 dark:border-slate-700 flex items-center justify-center font-extrabold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-lg transition-colors cursor-pointer"
               >
                 +
@@ -635,7 +736,7 @@ export default function MilkEntryPage() {
                       <button
                         key={`add-pay-${val}`}
                         type="button"
-                        onClick={() => setPaymentAmount(prev => prev + val)}
+                        onClick={() => adjustPaymentAmount(paymentValue + val)}
                         className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-400 text-xs font-black rounded-lg border border-emerald-100 dark:border-emerald-900/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/30 transition-all cursor-pointer"
                       >
                         +₹{val}
@@ -650,7 +751,7 @@ export default function MilkEntryPage() {
                       <button
                         key={`sub-pay-${val}`}
                         type="button"
-                        onClick={() => setPaymentAmount(prev => Math.max(0, prev - val))}
+                        onClick={() => adjustPaymentAmount(paymentValue - val)}
                         className="px-2.5 py-1 bg-rose-50 dark:bg-rose-950/20 text-rose-700 dark:text-rose-400 text-xs font-black rounded-lg border border-rose-100 dark:border-rose-900/50 hover:bg-rose-100 dark:hover:bg-rose-900/30 transition-all cursor-pointer"
                       >
                         -₹{val}
@@ -664,8 +765,10 @@ export default function MilkEntryPage() {
             {/* UPI and Cash Buttons */}
             <div className="grid grid-cols-2 gap-3.5 pt-2">
               <button
+                type="button"
                 onClick={() => handleProcessPayment('upi')}
-                className="flex flex-col items-center justify-center p-3.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/20 dark:hover:bg-blue-950/45 border border-blue-100 dark:border-blue-900/50 rounded-2xl transition-all cursor-pointer group"
+                disabled={paymentInvalid}
+                className="flex flex-col items-center justify-center p-3.5 bg-blue-50 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed dark:bg-blue-950/20 dark:hover:bg-blue-950/45 border border-blue-100 dark:border-blue-900/50 rounded-2xl transition-all cursor-pointer group"
               >
                 <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-600 flex items-center justify-center font-bold mb-1.5 group-hover:scale-105 transition-transform text-xs">
                   UPI
@@ -673,8 +776,10 @@ export default function MilkEntryPage() {
                 <span className="text-[11px] font-bold text-blue-700 dark:text-blue-400">Pay via UPI</span>
               </button>
               <button
+                type="button"
                 onClick={() => handleProcessPayment('cash')}
-                className="flex flex-col items-center justify-center p-3.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/20 dark:hover:bg-emerald-950/45 border border-emerald-100 dark:border-emerald-900/50 rounded-2xl transition-all cursor-pointer group"
+                disabled={paymentInvalid}
+                className="flex flex-col items-center justify-center p-3.5 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 disabled:cursor-not-allowed dark:bg-emerald-950/20 dark:hover:bg-emerald-950/45 border border-emerald-100 dark:border-emerald-900/50 rounded-2xl transition-all cursor-pointer group"
               >
                 <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center font-bold mb-1.5 group-hover:scale-105 transition-transform text-xs">
                   💵
@@ -682,6 +787,11 @@ export default function MilkEntryPage() {
                 <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">Pay via Cash</span>
               </button>
             </div>
+            {paymentInvalid && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 text-center -mt-2">
+                Enter a payment amount greater than ₹0 to record a payment, or use Save Entry to log it unpaid.
+              </p>
+            )}
 
             <Button 
               variant="outline" 
