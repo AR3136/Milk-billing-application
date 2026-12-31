@@ -40,6 +40,23 @@ export interface MilkEntryFormData {
   amount?: number;
 }
 
+export interface MilkEntrySaveResult {
+  updated: boolean;
+  entry: MilkEntry;
+}
+
+interface ExistingMilkEntryRow {
+  id: string;
+  customer_id: string;
+  date: string;
+  shift: string;
+  quantity: number;
+  rate_applied: number;
+  amount: number | null;
+  milk_type: string | null;
+  created_at: string;
+}
+
 export interface Payment {
   id: string;
   customerId: string;
@@ -78,7 +95,7 @@ interface AppStore {
   loadCurrentUser: () => Promise<CurrentUser | null>;
   fetchData: () => Promise<void>;
   addCustomer: (c: Omit<Customer, 'id' | 'balance'>) => Promise<void>;
-  addMilkEntry: (e: MilkEntryFormData) => Promise<void>;
+  addMilkEntry: (e: MilkEntryFormData) => Promise<MilkEntrySaveResult>;
   addPayment: (p: Omit<Payment, 'id'>) => Promise<void>;
   addExpense: (ex: Omit<Expense, 'id'>) => Promise<void>;
   deleteCustomer: (id: string) => Promise<void>;
@@ -298,7 +315,145 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!isValidUUID) throw new Error('Invalid customer selected. Please pick a valid customer.');
 
     const calculatedAmount = e.amount !== undefined ? e.amount : Math.round(e.quantity * e.rate);
+    const finalizedStatuses = ['sent', 'paid', 'partially_paid', 'overdue'];
 
+    // milk_entries has a unique key on (customer_id, date, shift, milk_type).
+    // Look up any existing row for that key (including soft-deleted ones, which
+    // still occupy the unique slot) so a re-save updates instead of failing 23505.
+    const findExisting = async () => {
+      const { data, error } = await supabase
+        .from('milk_entries')
+        .select('*')
+        .eq('customer_id', e.customerId)
+        .eq('date', e.date)
+        .eq('shift', e.shift)
+        .eq('milk_type', e.milkType)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      if (error) throw new Error(error.message);
+      return data && data.length > 0 ? data[0] : null;
+    };
+
+    const applyUpdate = async (existing: ExistingMilkEntryRow): Promise<MilkEntrySaveResult> => {
+      // 1. Verify the entry is not locked into a finalized bill
+      const { data: lineItems, error: lineErr } = await supabase
+        .from('bill_line_items')
+        .select('id, bill_id')
+        .eq('milk_entry_id', existing.id);
+
+      if (lineErr) throw new Error(lineErr.message);
+
+      if (lineItems && lineItems.length > 0) {
+        const billIds = lineItems.map(item => item.bill_id);
+        const { data: bills, error: billsErr } = await supabase
+          .from('bills')
+          .select('status, bill_number')
+          .in('id', billIds)
+          .is('deleted_at', null);
+
+        if (billsErr) throw new Error(billsErr.message);
+
+        const finalizedBill = bills?.find(b => finalizedStatuses.includes(b.status));
+        if (finalizedBill) {
+          throw new Error(`This customer already has an entry for this date, shift and milk type, and it belongs to a finalized bill (${finalizedBill.bill_number}). Reopen or cancel the bill before changing it.`);
+        }
+      }
+
+      // 2. Update the existing entry (restores it if it had been soft-deleted)
+      const { data: updated, error: updateErr } = await supabase
+        .from('milk_entries')
+        .update({
+          quantity: e.quantity,
+          rate_applied: e.rate,
+          pricing_method: 'quantity',
+          deleted_at: null,
+        })
+        .eq('id', existing.id)
+        .select()
+        .single();
+
+      if (updateErr) throw new Error(updateErr.message);
+
+      // 3. Keep draft/generated bill line items and totals in sync
+      if (lineItems && lineItems.length > 0) {
+        for (const lineItem of lineItems) {
+          const { error: lineUpdateErr } = await supabase
+            .from('bill_line_items')
+            .update({
+              quantity: updated.quantity,
+              rate: updated.rate_applied,
+              amount: updated.amount,
+            })
+            .eq('id', lineItem.id);
+
+          if (lineUpdateErr) throw new Error(lineUpdateErr.message);
+
+          const { data: remainingItems, error: remainingErr } = await supabase
+            .from('bill_line_items')
+            .select('quantity, amount')
+            .eq('bill_id', lineItem.bill_id);
+
+          if (remainingErr) throw new Error(remainingErr.message);
+
+          const newQty = remainingItems?.reduce((sum, item) => sum + Number(item.quantity), 0) || 0;
+          const newAmt = remainingItems?.reduce((sum, item) => sum + Number(item.amount), 0) || 0;
+
+          const { data: billData, error: billErr } = await supabase
+            .from('bills')
+            .select('balance_forward')
+            .eq('id', lineItem.bill_id)
+            .single();
+
+          if (billErr) throw new Error(billErr.message);
+
+          const balForward = Number(billData?.balance_forward || 0);
+
+          const { error: billUpdateErr } = await supabase
+            .from('bills')
+            .update({
+              total_quantity: newQty,
+              total_amount: newAmt,
+              net_payable: newAmt + balForward,
+            })
+            .eq('id', lineItem.bill_id);
+
+          if (billUpdateErr) throw new Error(billUpdateErr.message);
+        }
+      }
+
+      const newAmount = Math.round(Number(updated.amount ?? calculatedAmount));
+      const oldAmount = Math.round(Number(existing.amount ?? 0));
+
+      const entry: MilkEntry = {
+        id: updated.id,
+        customerId: updated.customer_id,
+        customerName: e.customerName,
+        date: updated.date,
+        shift: updated.shift as any,
+        quantity: Number(updated.quantity),
+        rate: Number(updated.rate_applied),
+        amount: newAmount,
+        milkType: (updated.milk_type ?? e.milkType) as MilkType,
+      };
+
+      set((state) => ({
+        milkEntries: state.milkEntries.map(item => (item.id === entry.id ? entry : item)),
+        customers: state.customers.map(cust => {
+          if (cust.id !== e.customerId) return cust;
+          const rawBalance = cust.balance + (newAmount - oldAmount);
+          const cleanBalance = Math.abs(rawBalance) < 0.01 ? 0 : parseFloat(rawBalance.toFixed(2));
+          return { ...cust, balance: cleanBalance };
+        }),
+      }));
+
+      return { updated: true, entry };
+    };
+
+    // Update path: an entry already exists for this customer/date/shift/milk type
+    const existing = await findExisting();
+    if (existing) return applyUpdate(existing);
+
+    // Insert path: brand new entry
     const { data: inserted, error } = await supabase
       .from('milk_entries')
       .insert([{
@@ -313,7 +468,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
       .select()
       .single();
 
-    if (error) throw new Error(error.message);
+    if (error) {
+      // Another save created the same key in the meantime → update it instead
+      if (error.code === '23505') {
+        const raced = await findExisting();
+        if (raced) return applyUpdate(raced);
+      }
+      throw new Error(error.message);
+    }
 
     const amount = Math.round(Number(inserted.amount ?? calculatedAmount));
     const newEntry: MilkEntry = {
@@ -336,6 +498,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
           : cust
       ),
     }));
+
+    return { updated: false, entry: newEntry };
   },
 
   addPayment: async (p) => {

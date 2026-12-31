@@ -7,6 +7,7 @@ import { DashboardLayoutShell } from '@/components/layout';
 import { Card, Badge, Button, Input } from '@/components/ui';
 import { Milk, ClipboardCheck, History, AlertCircle, Trash2, Loader2, MessageSquare, CheckCircle2 } from 'lucide-react';
 import { useAppStore, MilkType } from '@/lib/store';
+import { toLocalDateString } from '@/lib/utils';
 import { toast } from 'sonner';
 
 const SHIFT_BADGE: Record<string, 'primary' | 'warning'> = { morning: 'primary', evening: 'warning' };
@@ -35,7 +36,7 @@ export default function MilkEntryPage() {
   const [paymentAmount, setPaymentAmount] = useState<number>(0);
 
   useEffect(() => {
-    setDate(new Date().toISOString().split('T')[0]);
+    setDate(toLocalDateString());
   }, []);
 
   // Deletion States
@@ -104,7 +105,7 @@ export default function MilkEntryPage() {
 
     setIsSaving(true);
     try {
-      await addMilkEntry({
+      const result = await addMilkEntry({
         customerId,
         customerName: selectedCust.name,
         date,
@@ -115,7 +116,11 @@ export default function MilkEntryPage() {
         amount: derivedAmount,
       });
       const label = entryMode === 'liters' ? `${quantity} L` : `₹${quantity}`;
-      toast.success(`✓ Logged ${label} for ${selectedCust.name} (${effectiveMilkType})`);
+      if (result.updated) {
+        toast.success(`✓ Entry already existed — updated to ${label} for ${selectedCust.name} (${effectiveMilkType})`);
+      } else {
+        toast.success(`✓ Logged ${label} for ${selectedCust.name} (${effectiveMilkType})`);
+      }
       setQuantity('');
     } catch (err: any) {
       toast.error(err.message || 'Failed to save entry. Please try again.');
