@@ -22,6 +22,20 @@ const MILK_TYPE_COLORS: Record<MilkType, 'primary' | 'warning' | 'neutral' | 'se
   both: 'secondary',
 };
 
+/** Default rates saved in Settings (per browser), with safe fallbacks. */
+function readDefaultRates() {
+  if (typeof window === 'undefined') return { cow: 45, buffalo: 60, mixed: 52 };
+  const cow = Number(localStorage.getItem('rate_cow'));
+  const buffalo = Number(localStorage.getItem('rate_buffalo'));
+  const mixed = Number(localStorage.getItem('rate_mixed'));
+  const safeCow = Number.isFinite(cow) && cow > 0 ? cow : 45;
+  return {
+    cow: safeCow,
+    buffalo: Number.isFinite(buffalo) && buffalo > 0 ? buffalo : 60,
+    mixed: Number.isFinite(mixed) && mixed > 0 ? mixed : safeCow,
+  };
+}
+
 export default function CustomersPage() {
   const router = useRouter();
   const customers = useAppStore((state) => state.customers);
@@ -39,17 +53,10 @@ export default function CustomersPage() {
 
   // Load default rates from settings on mount
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const savedCow = localStorage.getItem('rate_cow');
-      const savedBuffalo = localStorage.getItem('rate_buffalo');
-      if (savedCow) {
-        setRate(Number(savedCow));
-        setRateCow(Number(savedCow));
-      }
-      if (savedBuffalo) {
-        setRateBuffalo(Number(savedBuffalo));
-      }
-    }
+    const defaults = readDefaultRates();
+    setRate(defaults.cow);
+    setRateCow(defaults.cow);
+    setRateBuffalo(defaults.buffalo);
   }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -73,9 +80,10 @@ export default function CustomersPage() {
       toast.success(`✓ Customer "${name.trim()}" added!`);
       setName('');
       setPhone('');
-      setRate(45);
-      setRateCow(45);
-      setRateBuffalo(60);
+      const defaults = readDefaultRates();
+      setRate(defaults.cow);
+      setRateCow(defaults.cow);
+      setRateBuffalo(defaults.buffalo);
       setMilkType('both');
       setMessageLanguage('english');
     } catch (err: any) {
@@ -182,11 +190,10 @@ export default function CustomersPage() {
                   onChange={e => {
                     const type = e.target.value as MilkType;
                     setMilkType(type);
-                    if (typeof window !== 'undefined') {
-                      if (type === 'cow') setRate(Number(localStorage.getItem('rate_cow')) || 45);
-                      else if (type === 'buffalo') setRate(Number(localStorage.getItem('rate_buffalo')) || 60);
-                      else if (type === 'mixed') setRate(Number(localStorage.getItem('rate_mixed')) || 52);
-                    }
+                    const defaults = readDefaultRates();
+                    if (type === 'cow') setRate(defaults.cow);
+                    else if (type === 'buffalo') setRate(defaults.buffalo);
+                    else if (type === 'mixed') setRate(defaults.mixed);
                   }}
                   disabled={isSaving}
                 >

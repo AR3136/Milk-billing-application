@@ -7,6 +7,9 @@ import { Card, Badge, Button } from '@/components/ui';
 import { useAppStore } from '@/lib/store';
 import { ArrowLeft, Calendar, FileText, Milk, Phone, MapPin, User, ArrowUpRight, Trash2, AlertCircle, Loader2, Edit } from 'lucide-react';
 import { toast } from 'sonner';
+import { summarizeEntries } from '@/lib/billing';
+import { formatLiterInput } from '@/lib/milk';
+import { roundRupees, toLocalDateString } from '@/lib/utils';
 
 function CustomerDetailContent() {
   const router = useRouter();
@@ -47,29 +50,16 @@ function CustomerDetailContent() {
     ex => ex.category === 'customer_credit_settlement' && ex.customerId === id
   );
 
-  const cowEntries = customerEntries.filter(e => e.milkType === 'cow');
-  const buffaloEntries = customerEntries.filter(e => e.milkType === 'buffalo');
-  const mixedEntries = customerEntries.filter(e => e.milkType !== 'cow' && e.milkType !== 'buffalo');
-
-  const cowQty = cowEntries.reduce((sum, e) => sum + e.quantity, 0);
-  const cowRate = cowEntries.find(e => e.rate > 0)?.rate || customer?.rateCow || customer?.rate || 0;
-  const cowAmt = Math.round(cowQty * cowRate);
-
-  const buffaloQty = buffaloEntries.reduce((sum, e) => sum + e.quantity, 0);
-  const buffaloRate = buffaloEntries.find(e => e.rate > 0)?.rate || customer?.rateBuffalo || customer?.rate || 0;
-  const buffaloAmt = Math.round(buffaloQty * buffaloRate);
-
-  const mixedQty = mixedEntries.reduce((sum, e) => sum + e.quantity, 0);
-  const mixedRate = mixedEntries.find(e => e.rate > 0)?.rate || customer?.rate || 0;
-  const mixedAmt = Math.round(mixedQty * mixedRate);
-
-  const totalMilkAmt = cowAmt + buffaloAmt + mixedAmt;
+  // Value every entry at the amount actually stored on it (never re-price past
+  // deliveries at today's rate). This mirrors the balance kept in the store.
+  const milkSummary = summarizeEntries(customerEntries);
+  const totalMilkAmt = milkSummary.totalAmount;
 
   const totalPaidRaw = customerPayments.reduce((sum, p) => sum + p.amount, 0);
   const totalSettled = customerSettlements.reduce((sum, ex) => sum + ex.amount, 0);
   const totalPaid = totalPaidRaw - totalSettled;
 
-  const computedBalance = totalMilkAmt - totalPaid;
+  const computedBalance = roundRupees(totalMilkAmt - totalPaid);
 
   // Combine payments and settlements for unified history display
   const combinedHistory = [
@@ -124,19 +114,21 @@ function CustomerDetailContent() {
     ? (customerEntries.reduce((sum, e) => sum + e.quantity, 0) / customerEntries.length).toFixed(1)
     : '0';
 
-  // Weekly Total (Last 7 days)
+  // Weekly Total (Last 7 days) — compare local YYYY-MM-DD strings to avoid UTC drift
   const oneWeekAgo = new Date();
   oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
+  const weekStartStr = toLocalDateString(oneWeekAgo);
   const weeklyTotal = customerEntries
-    .filter(e => new Date(e.date) >= oneWeekAgo)
+    .filter(e => e.date >= weekStartStr)
     .reduce((sum, e) => sum + e.quantity, 0)
     .toFixed(1);
 
   // Monthly Total (Last 30 days)
   const oneMonthAgo = new Date();
   oneMonthAgo.setDate(oneMonthAgo.getDate() - 30);
+  const monthStartStr = toLocalDateString(oneMonthAgo);
   const monthlyTotal = customerEntries
-    .filter(e => new Date(e.date) >= oneMonthAgo)
+    .filter(e => e.date >= monthStartStr)
     .reduce((sum, e) => sum + e.quantity, 0)
     .toFixed(1);
 
@@ -215,9 +207,12 @@ function CustomerDetailContent() {
                     setEditName(customer.name);
                     setEditPhone(customer.phone);
                     setEditMilkType(customer.milkType);
-                    setEditRate(customer.rate);
-                    setEditRateCow(customer.rateCow);
-                    setEditRateBuffalo(customer.rateBuffalo);
+                    // "both" customers keep rate_per_liter = 0; seed the single
+                    // rate field from their cow rate so switching type never saves ₹0.
+                    const fallbackRate = customer.rate || customer.rateCow || 45;
+                    setEditRate(customer.milkType === 'both' ? fallbackRate : (customer.rate || fallbackRate));
+                    setEditRateCow(customer.rateCow || fallbackRate);
+                    setEditRateBuffalo(customer.rateBuffalo || customer.rate || 60);
                     setEditIsActive(customer.isActive);
                     setEditMessageLanguage(customer.messageLanguage || 'english');
                     setShowEditModal(true);
@@ -344,9 +339,16 @@ function CustomerDetailContent() {
                               {e.milkType}
                             </Badge>
                           </td>
-                          <td className="py-2.5 px-3 font-semibold">{e.quantity} L</td>
+                          <td className="py-2.5 px-3 font-semibold" title={e.pricingMethod === 'amount' ? 'Fixed ₹ amount entry — liters are approximate' : undefined}>
+                            {e.pricingMethod === 'amount' ? '≈ ' : ''}{formatLiterInput(e.quantity)} L
+                          </td>
                           <td className="py-2.5 px-3 text-right">₹{e.rate}/L</td>
-                          <td className="py-2.5 px-3 text-right font-bold text-slate-800 dark:text-slate-100">₹{e.amount}</td>
+                          <td className="py-2.5 px-3 text-right font-bold text-slate-800 dark:text-slate-100">
+                            ₹{e.amount.toFixed(2)}
+                            {e.pricingMethod === 'amount' && (
+                              <span className="ml-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400">FIXED ₹</span>
+                            )}
+                          </td>
                         </tr>
                       ))
                     ) : (
@@ -493,7 +495,13 @@ function CustomerDetailContent() {
                   <select 
                     className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
                     value={editMilkType}
-                    onChange={e => setEditMilkType(e.target.value as any)}
+                    onChange={e => {
+                      const nextType = e.target.value as typeof editMilkType;
+                      setEditMilkType(nextType);
+                      if (nextType === 'cow' && !(editRate > 0)) setEditRate(editRateCow || 45);
+                      if (nextType === 'buffalo' && !(editRate > 0)) setEditRate(editRateBuffalo || 60);
+                      if (nextType === 'mixed' && !(editRate > 0)) setEditRate(editRateCow || 45);
+                    }}
                   >
                     <option value="cow" className="bg-white dark:bg-slate-800">Cow</option>
                     <option value="buffalo" className="bg-white dark:bg-slate-800">Buffalo</option>
