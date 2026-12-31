@@ -349,10 +349,10 @@ export default function MilkEntryPage() {
             ) : (
               <form onSubmit={handleSubmit} className="space-y-4">
                 {/* Customer */}
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-500 dark:text-slate-400">Customer</label>
+                <div className="space-y-2">
+                  <label className="text-sm font-semibold text-slate-600 dark:text-slate-400 block">Customer</label>
                   <select
-                    className="w-full px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                    className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     value={customerId}
                     onChange={e => { setCustomerId(e.target.value); setEntryMilkType('cow'); }}
                     disabled={isSaving}
@@ -399,11 +399,11 @@ export default function MilkEntryPage() {
                 )}
 
                 {/* Shift + Date */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400">Shift</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-slate-600 dark:text-slate-400 block">Shift</label>
                     <select
-                      className="w-full px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                      className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                       value={shift}
                       onChange={e => setShift(e.target.value as any)}
                       disabled={isSaving}
@@ -412,100 +412,112 @@ export default function MilkEntryPage() {
                       <option value="evening">Evening</option>
                     </select>
                   </div>
-                  <Input label="Date" type="date" value={date} onChange={e => setDate(e.target.value)} disabled={isSaving} />
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-slate-600 dark:text-slate-400 block">Date</label>
+                    <input
+                      type="date"
+                      className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      value={date}
+                      onChange={e => setDate(e.target.value)}
+                      disabled={isSaving}
+                    />
+                  </div>
                 </div>
 
                 {/* Quantity */}
-                <div className="space-y-3">
+                <div className="space-y-4">
                   {/* L / ₹ mode toggle */}
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  <div className="space-y-2">
+                    <label className="text-sm font-semibold text-slate-600 dark:text-slate-400 block">
                       {entryMode === 'liters' ? 'Quantity (Liters)' : 'Amount (₹)'}
                     </label>
-                    <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-0.5 gap-0.5">
+                    <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-1 gap-1">
                       <button
                         type="button"
                         onClick={() => handleModeChange('liters')}
-                        className={`px-3 py-1 text-[11px] font-bold rounded-md transition-all ${
+                        className={`flex-1 py-2.5 text-base font-bold rounded-lg transition-all ${
                           entryMode === 'liters'
                             ? 'bg-blue-600 text-white shadow-sm'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
                         }`}
-                      >L</button>
+                      >Liters</button>
                       <button
                         type="button"
                         onClick={() => handleModeChange('rupees')}
-                        className={`px-3 py-1 text-[11px] font-bold rounded-md transition-all ${
+                        className={`flex-1 py-2.5 text-base font-bold rounded-lg transition-all ${
                           entryMode === 'rupees'
                             ? 'bg-emerald-600 text-white shadow-sm'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
                         }`}
-                      >₹</button>
+                      >₹ Rupees</button>
                     </div>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
-                    <div className="flex-1">
+                  <div className="space-y-3 sm:flex sm:items-end sm:gap-3">
+                    <div className="space-y-2 flex-1">
+                      <label className="text-sm font-semibold text-slate-600 dark:text-slate-400 block">
+                        {entryMode === 'liters' ? 'Quantity (L)' : 'Amount (₹)'}
+                      </label>
                       <input
                         type="number"
-                        step={entryMode === 'liters' ? '0.01' : '0.01'}
+                        step={entryMode === 'liters' ? '0.001' : '0.01'}
                         min="0"
                         inputMode="decimal"
-                        placeholder={entryMode === 'liters' ? 'e.g. 0.5' : 'e.g. 10'}
+                        placeholder={entryMode === 'liters' ? 'e.g. 2.5' : 'e.g. 150'}
                         value={quantity}
                         onChange={e => setQuantity(e.target.value)}
                         required
                         disabled={isSaving}
-                        className="w-full px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                        className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
-                    <div className="grid grid-cols-3 gap-2 w-full sm:flex sm:flex-col sm:w-auto shrink-0">
+                    <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
                       <Button
                         type="button"
                         variant="outline"
                         onClick={handleCopyPrevious}
                         disabled={isSaving || !customerId}
                         title={`Copy previous ${shift} ${effectiveMilkType} entry`}
-                        className="h-[38px] px-2 text-[11px] border border-blue-200 dark:border-blue-900/50 bg-blue-50/50 hover:bg-blue-100 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400 font-bold justify-center"
+                        className="flex-1 py-3 px-4 rounded-xl text-sm font-semibold border border-blue-200 dark:border-blue-900/50 bg-blue-50/50 hover:bg-blue-100 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400 min-h-[48px] flex items-center justify-center gap-2"
                       >
-                        <History className="w-3.5 h-3.5 mr-1" /> Copy
+                        <History className="w-4 h-4" /> Copy Previous
                       </Button>
                       <Button
                         type="button"
                         variant="outline"
                         onClick={handleNoMilkWhatsApp}
                         disabled={isSaving || !customerId}
-                        className="h-[38px] px-2 text-[11px] border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 hover:bg-rose-100 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 font-bold justify-center"
+                        className="flex-1 py-3 px-4 rounded-xl text-sm font-semibold border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 hover:bg-rose-100 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 min-h-[48px] flex items-center justify-center gap-2"
                       >
-                        <MessageSquare className="w-3.5 h-3.5 mr-1" /> No Milk
+                        <MessageSquare className="w-4 h-4" /> No Milk
                       </Button>
                       <Button
                         type="button"
                         variant="primary"
                         onClick={handlePaidClick}
                         disabled={isSaving || !customerId || !hasInput}
-                        className="h-[38px] px-2 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white dark:bg-emerald-700 dark:hover:bg-emerald-800 justify-center font-bold shadow-md shadow-emerald-100 dark:shadow-none"
+                        className="flex-1 py-3 px-4 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white dark:bg-emerald-700 dark:hover:bg-emerald-800 min-h-[48px] flex items-center justify-center gap-2 shadow-md shadow-emerald-100 dark:shadow-none"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Paid
+                        <CheckCircle2 className="w-4 h-4" /> Paid
                       </Button>
                     </div>
                   </div>
 
                   {/* Unified Quick Add Buttons */}
-                  <div className="bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 space-y-2">
-                    <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                  <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-100 dark:border-slate-800 space-y-3">
+                    <label className="text-sm font-semibold text-slate-600 dark:text-slate-400 block">
                       Quick Add — {entryMode === 'liters' ? 'Liters' : 'Rupees'}
                     </label>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {entryMode === 'liters'
                         ? [0.25, 0.5, 0.75, 1].map(val => (
                             <button
                               key={`L-${val}`}
                               type="button"
                               onClick={() => handleQuickAdd(val)}
-                              className="px-2.5 py-1.5 bg-white border border-blue-100 text-blue-700 hover:bg-blue-50 hover:border-blue-200 dark:bg-slate-900 dark:border-blue-900/50 dark:text-blue-400 dark:hover:bg-blue-900/30 text-[11px] font-bold rounded-lg shadow-sm transition-all"
+                              className="px-4 py-2 bg-white border border-blue-100 text-blue-700 hover:bg-blue-50 hover:border-blue-200 dark:bg-slate-900 dark:border-blue-900/50 dark:text-blue-400 dark:hover:bg-blue-900/30 text-sm font-bold rounded-lg shadow-sm transition-all min-h-[44px]"
                             >
-                              +{val}L
+                              +{val} L
                             </button>
                           ))
                         : [2, 3, 5, 10].map(val => (
@@ -513,7 +525,7 @@ export default function MilkEntryPage() {
                               key={`Rs-${val}`}
                               type="button"
                               onClick={() => handleQuickAdd(val)}
-                              className="px-2.5 py-1.5 bg-white border border-emerald-100 text-emerald-700 hover:bg-emerald-50 hover:border-emerald-200 dark:bg-slate-900 dark:border-emerald-900/50 dark:text-emerald-400 dark:hover:bg-emerald-900/30 text-[11px] font-bold rounded-lg shadow-sm transition-all"
+                              className="px-4 py-2 bg-white border border-emerald-100 text-emerald-700 hover:bg-emerald-50 hover:border-emerald-200 dark:bg-slate-900 dark:border-emerald-900/50 dark:text-emerald-400 dark:hover:bg-emerald-900/30 text-sm font-bold rounded-lg shadow-sm transition-all min-h-[44px]"
                             >
                               +₹{val}
                             </button>

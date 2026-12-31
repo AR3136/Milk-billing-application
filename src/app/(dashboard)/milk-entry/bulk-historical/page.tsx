@@ -1284,64 +1284,64 @@ export default function BulkHistoricalEntryPage() {
             
             {/* ── Conditional inputs: 'both' gets split cow+buffalo panels, others get single input ── */}
             {defaultMilkType === 'both' ? (
-              <div className="flex flex-wrap gap-3 items-end p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl">
+              <div className="flex flex-wrap gap-4 items-end p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl">
                 {/* Cow panel */}
-                <div className="space-y-1">
-                  <div className="flex items-center gap-1 mb-1">
-                    <span className="text-sm">🐄</span>
-                    <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider">Cow</span>
+                <div className="space-y-2 flex-1 min-w-[140px]">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-lg">🐄</span>
+                    <span className="text-sm font-bold text-blue-600 dark:text-blue-400">Cow Milk</span>
                   </div>
                   {defaultPricingMethod === 'by_quantity' && (
                     <div>
-                      <div className="text-[9px] text-slate-400 font-semibold uppercase mb-0.5">Rate (₹/L)</div>
+                      <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block mb-1">Rate (₹/L)</label>
                       <input type="number" step="0.50" min="0" value={defaultCowRate}
-                        onChange={e => setDefaultCowRate(e.target.value)} placeholder="e.g. 60"
-                        className="block w-20 px-2 py-1.5 bg-white dark:bg-slate-800 border border-blue-200 dark:border-blue-800 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                        onChange={e => setDefaultCowRate(e.target.value)} placeholder="60"
+                        className="block w-full px-3 py-2 bg-white dark:bg-slate-800 border border-blue-200 dark:border-blue-800 rounded-lg text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
                     </div>
                   )}
                   <div>
-                    <div className="text-[9px] text-slate-400 font-semibold uppercase mb-0.5">
-                      {defaultPricingMethod === 'by_quantity' ? 'Qty (L)' : 'Amount (₹)'}
-                    </div>
+                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      {defaultPricingMethod === 'by_quantity' ? 'Quantity (L)' : 'Amount (₹)'}
+                    </label>
                     <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.001' : '0.01'} min="0"
                       value={defaultCowValue} onChange={e => setDefaultCowValue(e.target.value)}
                       placeholder={defaultPricingMethod === 'by_quantity' ? '2.5' : '150'}
-                      className="block w-20 px-2 py-1.5 bg-white dark:bg-slate-800 border border-blue-200 dark:border-blue-800 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                      className="block w-full px-3 py-2 bg-white dark:bg-slate-800 border border-blue-200 dark:border-blue-800 rounded-lg text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
                   </div>
                   {defaultPricingMethod === 'by_quantity' && defaultCowValue && defaultCowRate && (
-                    <div className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
+                    <div className="text-sm font-bold text-blue-600 dark:text-blue-400">
                       = ₹{formatMoney(roundRupees((parseFloat(defaultCowValue) || 0) * (parseFloat(defaultCowRate) || 0)))}
                     </div>
                   )}
                 </div>
 
-                <div className="w-px h-14 bg-slate-200 dark:bg-slate-700 self-center hidden sm:block" />
+                <div className="w-px h-16 bg-slate-200 dark:bg-slate-700 self-center hidden sm:block" />
 
                 {/* Buffalo panel */}
-                <div className="space-y-1">
-                  <div className="flex items-center gap-1 mb-1">
-                    <span className="text-sm">🐃</span>
-                    <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider">Buffalo</span>
+                <div className="space-y-2 flex-1 min-w-[140px]">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-lg">🐃</span>
+                    <span className="text-sm font-bold text-amber-600 dark:text-amber-400">Buffalo Milk</span>
                   </div>
                   {defaultPricingMethod === 'by_quantity' && (
                     <div>
-                      <div className="text-[9px] text-slate-400 font-semibold uppercase mb-0.5">Rate (₹/L)</div>
+                      <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block mb-1">Rate (₹/L)</label>
                       <input type="number" step="0.50" min="0" value={defaultBuffaloRate}
-                        onChange={e => setDefaultBuffaloRate(e.target.value)} placeholder="e.g. 70"
-                        className="block w-20 px-2 py-1.5 bg-white dark:bg-slate-800 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500" />
+                        onChange={e => setDefaultBuffaloRate(e.target.value)} placeholder="70"
+                        className="block w-full px-3 py-2 bg-white dark:bg-slate-800 border border-amber-200 dark:border-amber-800 rounded-lg text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500" />
                     </div>
                   )}
                   <div>
-                    <div className="text-[9px] text-slate-400 font-semibold uppercase mb-0.5">
-                      {defaultPricingMethod === 'by_quantity' ? 'Qty (L)' : 'Amount (₹)'}
-                    </div>
+                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block mb-1">
+                      {defaultPricingMethod === 'by_quantity' ? 'Quantity (L)' : 'Amount (₹)'}
+                    </label>
                     <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.001' : '0.01'} min="0"
                       value={defaultBuffaloValue} onChange={e => setDefaultBuffaloValue(e.target.value)}
                       placeholder={defaultPricingMethod === 'by_quantity' ? '2.0' : '140'}
-                      className="block w-20 px-2 py-1.5 bg-white dark:bg-slate-800 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500" />
+                      className="block w-full px-3 py-2 bg-white dark:bg-slate-800 border border-amber-200 dark:border-amber-800 rounded-lg text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500" />
                   </div>
                   {defaultPricingMethod === 'by_quantity' && defaultBuffaloValue && defaultBuffaloRate && (
-                    <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                    <div className="text-sm font-bold text-amber-600 dark:text-amber-400">
                       = ₹{formatMoney(roundRupees((parseFloat(defaultBuffaloValue) || 0) * (parseFloat(defaultBuffaloRate) || 0)))}
                     </div>
                   )}
@@ -1351,27 +1351,27 @@ export default function BulkHistoricalEntryPage() {
               /* ── Single milk type: Rate + Qty/Amount ── */
               <>
                 {defaultPricingMethod === 'by_quantity' && (
-                  <div>
-                    <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Default Rate (₹/L)</label>
+                  <div className="space-y-2">
+                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">Default Rate (₹/L)</label>
                     <input type="number" step="0.50" min="0" value={defaultRate}
-                      onChange={e => setDefaultRate(e.target.value)} placeholder="e.g. 60"
-                      className="mt-1 block w-24 px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                      onChange={e => setDefaultRate(e.target.value)} placeholder="60"
+                      className="mt-1 block w-full max-w-xs px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
                   </div>
                 )}
-                <div>
-                  <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
-                    {defaultPricingMethod === 'by_quantity' ? 'Liters (L)' : 'Amount (₹)'}
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">
+                    {defaultPricingMethod === 'by_quantity' ? 'Quantity (L)' : 'Amount (₹)'}
                   </label>
                   <input type="number" step={defaultPricingMethod === 'by_quantity' ? '0.001' : '0.01'} min="0"
                     value={defaultValue} onChange={e => setDefaultValue(e.target.value)}
-                    placeholder={defaultPricingMethod === 'by_quantity' ? 'e.g. 2.5' : 'e.g. 150'}
-                    className="mt-1 block w-28 px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                    placeholder={defaultPricingMethod === 'by_quantity' ? '2.5' : '150'}
+                    className="mt-1 block w-full max-w-xs px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 </div>
               </>
             )}
 
-            <div>
-              <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Fill Mode</label>
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">Fill Mode</label>
               <select
                 value={defaultPricingMethod}
                 onChange={e => {
@@ -1387,34 +1387,34 @@ export default function BulkHistoricalEntryPage() {
                     setDefaultBuffaloValue('140');
                   }
                 }}
-                className="mt-1 block px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
+                className="mt-1 block w-full max-w-xs px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
-                <option value="by_quantity">By Qty (Liters)</option>
+                <option value="by_quantity">By Quantity (Liters)</option>
                 <option value="by_amount">By Amount (Rupees)</option>
               </select>
             </div>
 
             {/* Target Shift select dropdown */}
-            <div>
-              <label className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Target Shift</label>
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">Target Shift</label>
               <select
                 value={applyShift}
                 onChange={e => setApplyShift(e.target.value as any)}
                 disabled={defaultMilkType === 'both'}
                 title={defaultMilkType === 'both' ? 'Both mode fills Cow → Morning and Buffalo → Evening' : undefined}
-                className="mt-1 block px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none disabled:opacity-60"
+                className="mt-1 block w-full max-w-xs px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
               >
                 <option value="morning">☀️ Morning {defaultMilkType === 'both' ? '(Cow)' : 'Only'}</option>
                 <option value="evening">🌙 Evening {defaultMilkType === 'both' ? '(Buffalo)' : 'Only'}</option>
               </select>
             </div>
 
-            <div className="flex gap-2 w-full sm:w-auto sm:ml-auto">
+            <div className="flex flex-col sm:flex-row gap-3 w-full">
               <Button
                 variant="outline"
                 onClick={applyDefaultsToAll}
                 disabled={!isMonthLoaded || isSaving}
-                className="flex-1 sm:flex-initial text-xs py-2.5 px-4 rounded-xl font-bold border border-blue-250 dark:border-blue-900/50 bg-blue-50/50 hover:bg-blue-100 dark:bg-blue-950/20 text-blue-650 dark:text-blue-400"
+                className="flex-1 py-3 px-4 rounded-xl font-semibold text-sm border border-blue-250 dark:border-blue-900/50 bg-blue-50/50 hover:bg-blue-100 dark:bg-blue-950/20 text-blue-650 dark:text-blue-400 min-h-[48px]"
               >
                 Fill Selected Rows
               </Button>
@@ -1424,11 +1424,11 @@ export default function BulkHistoricalEntryPage() {
                 onClick={loadMonth}
                 disabled={isLoading || !selectedCustId}
                 id="load-month-btn"
-                className="flex-1 sm:flex-initial text-xs py-2.5 px-4 rounded-xl gap-2 flex items-center justify-center font-bold"
+                className="flex-1 py-3 px-4 rounded-xl gap-2 flex items-center justify-center font-semibold text-sm min-h-[48px]"
               >
                 {isLoading
-                  ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading…</>
-                  : <><Calendar className="w-3.5 h-3.5" /> {isMonthLoaded ? 'Reload' : `Load`} {MONTH_NAMES[month - 1]} {year}</>
+                  ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading…</>
+                  : <><Calendar className="w-4 h-4" /> {isMonthLoaded ? 'Reload' : `Load`} {MONTH_NAMES[month - 1]} {year}</>
                 }
               </Button>
             </div>
@@ -1463,10 +1463,10 @@ export default function BulkHistoricalEntryPage() {
               { label: 'Evening Total',  value: `₹${formatMoney(stats.eveningTotal)}`, sub: 'this month',   color: 'text-indigo-600 dark:text-indigo-400' },
               { label: 'Grand Total',    value: `₹${formatMoney(roundRupees(stats.morningTotal + stats.eveningTotal))}`, sub: 'morning + evening', color: 'text-emerald-600 dark:text-emerald-400' },
             ].map(s => (
-              <div key={s.label} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-3 text-center">
-                <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">{s.label}</p>
-                <p className={`text-xl font-black mt-1 ${s.color}`}>{s.value}</p>
-                <p className="text-[9px] text-slate-400 mt-0.5">{s.sub}</p>
+              <div key={s.label} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-4 text-center">
+                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">{s.label}</p>
+                <p className={`text-2xl font-black mt-1 ${s.color}`}>{s.value}</p>
+                <p className="text-xs text-slate-400 mt-1">{s.sub}</p>
               </div>
             ))}
           </div>
