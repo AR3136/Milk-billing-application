@@ -1,8 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { Card, Button, Input, Badge } from '@/components/ui';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Card, Button, Badge } from '@/components/ui';
 import { Bill } from '../types';
 import { useAppStore } from '@/lib/store';
-import { Printer, Download, Share2, Clipboard, Loader2, Calendar } from 'lucide-react';
+import type { MilkBreakdownType } from '@/lib/billing';
+import { computeBillSummary } from '@/lib/billing';
+import { roundQuantity, roundRupees, toLocalDateString } from '@/lib/utils';
+import { openWhatsApp, sendPaymentThanksWhatsApp } from '@/lib/whatsapp';
+import { Printer, Clipboard, Loader2 } from 'lucide-react';
+import { Share2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 interface BillInvoiceViewProps {
@@ -10,17 +15,29 @@ interface BillInvoiceViewProps {
   onClose?: () => void;
 }
 
-export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose }) => {
+const BREAKDOWN_LABELS: Record<MilkBreakdownType, { en: string; mr: string }> = {
+  cow: { en: 'Cow Milk', mr: 'गाईचे दूध' },
+  buffalo: { en: 'Buffalo Milk', mr: 'म्हशीचे दूध' },
+  mixed: { en: 'Mixed Milk', mr: 'मिश्र दूध' },
+};
+
+function formatQty(qty: number): string {
+  return String(roundQuantity(qty));
+}
+
+export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill }) => {
   const customers = useAppStore(state => state.customers);
   const milkEntries = useAppStore(state => state.milkEntries);
+  const payments = useAppStore(state => state.payments);
+  const expenses = useAppStore(state => state.expenses);
   const addPayment = useAppStore(state => state.addPayment);
   const matchedCust = customers.find(c => c.id === bill.customer_id);
-  const phone = matchedCust?.phone || '9876543210';
+  const phone = matchedCust?.phone || '';
 
   const [payAmt, setPayAmt] = useState('');
   const [payMethod, setPayMethod] = useState<'cash' | 'upi' | 'bank_transfer'>('cash');
+  const [payDate, setPayDate] = useState(() => toLocalDateString());
   const [isSavingPayment, setIsSavingPayment] = useState(false);
-  const today = new Date().toISOString().split('T')[0];
 
   const [bizName, setBizName] = useState('DairyLedger');
   const [bizAddress, setBizAddress] = useState('DairyLedger Headquarters, Pune');
@@ -36,92 +53,75 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
     }
   }, []);
 
-  // Get actual entries for this customer in this billing cycle to calculate precise values
-  const cycleEntries = milkEntries.filter(
-    e => e.customerId === bill.customer_id && e.date >= bill.from_date && e.date <= bill.to_date
+  // Live statement computed from the store: stored per-entry amounts (no
+  // re-pricing), payments and credit settlements on/after the cycle start.
+  // Re-renders automatically after a payment is recorded, so totals update live.
+  const summary = useMemo(
+    () =>
+      computeBillSummary({
+        customerId: bill.customer_id,
+        fromDate: bill.from_date,
+        toDate: bill.to_date,
+        entries: milkEntries,
+        payments,
+        expenses,
+      }),
+    [bill.customer_id, bill.from_date, bill.to_date, milkEntries, payments, expenses]
   );
 
-  const cowEntries = cycleEntries.filter(e => e.milkType === 'cow');
-  const buffaloEntries = cycleEntries.filter(e => e.milkType === 'buffalo');
-  const mixedEntries = cycleEntries.filter(e => e.milkType !== 'cow' && e.milkType !== 'buffalo');
-
-  const cowQty = cowEntries.reduce((sum, e) => sum + e.quantity, 0);
-  const cowRate = cowEntries.find(e => e.rate > 0)?.rate || matchedCust?.rateCow || matchedCust?.rate || 0;
-  const cowAmt = Math.round(cowQty * cowRate);
-
-  const buffaloQty = buffaloEntries.reduce((sum, e) => sum + e.quantity, 0);
-  const buffaloRate = buffaloEntries.find(e => e.rate > 0)?.rate || matchedCust?.rateBuffalo || matchedCust?.rate || 0;
-  const buffaloAmt = Math.round(buffaloQty * buffaloRate);
-
-  const mixedQty = mixedEntries.reduce((sum, e) => sum + e.quantity, 0);
-  const mixedRate = mixedEntries.find(e => e.rate > 0)?.rate || matchedCust?.rate || 0;
-  const mixedAmt = Math.round(mixedQty * mixedRate);
-
-  // Use computed cycle values, with fallback to bill defaults if entries are not yet synced/empty
-  const displayQty = cycleEntries.length > 0 ? cycleEntries.reduce((sum, e) => sum + e.quantity, 0) : bill.total_quantity;
-  const displayAmt = cycleEntries.length > 0 ? (cowAmt + buffaloAmt + mixedAmt) : bill.total_amount;
-  const avgRate = cycleEntries.find(e => e.rate > 0)?.rate || matchedCust?.rate || 0;
-
-  // Clean quantities to avoid floating point issues (e.g. 0.8500000000000001 L)
-  const cleanCowQty = parseFloat(cowQty.toFixed(2));
-  const cleanBuffaloQty = parseFloat(buffaloQty.toFixed(2));
-  const cleanMixedQty = parseFloat(mixedQty.toFixed(2));
-  const cleanDisplayQty = parseFloat(displayQty.toFixed(2));
+  const hasStoreData = milkEntries.length > 0 || payments.length > 0 || expenses.length > 0;
+  const breakdownRows = hasStoreData ? summary.cycleSummary.rows : [];
+  const displayQty = hasStoreData ? summary.cycleSummary.totalQuantity : roundQuantity(Number(bill.total_quantity) || 0);
+  const displayAmt = hasStoreData ? summary.cycleSummary.totalAmount : roundRupees(Number(bill.total_amount) || 0);
+  const paidAmount = hasStoreData ? summary.cyclePaymentsNet : roundRupees(Number(bill.paid_amount) || 0);
+  const balanceForward = hasStoreData ? summary.balanceForward : roundRupees(Number(bill.balance_forward) || 0);
+  const netVal = roundRupees(balanceForward + displayAmt - paidAmount);
+  const hasDues = netVal > 0.005;
+  const avgRate = displayQty > 0 ? roundRupees(displayAmt / displayQty) : 0;
+  const liveStatus = hasDues ? 'overdue' : 'paid';
 
   const buildTextInvoice = () => {
     const isMarathi = matchedCust?.messageLanguage === 'marathi';
-    
-    let breakdownText = '';
-    if (cowQty > 0) {
-      breakdownText += isMarathi
-        ? `गाईचे दूध: ${cleanCowQty} L X ₹${cowRate.toFixed(2)}/L = ₹${cowAmt.toFixed(2)}\n`
-        : `Cow Milk: ${cleanCowQty} L X ₹${cowRate.toFixed(2)}/L = ₹${cowAmt.toFixed(2)}\n`;
-    }
-    if (buffaloQty > 0) {
-      breakdownText += isMarathi
-        ? `म्हशीचे दूध: ${cleanBuffaloQty} L X ₹${buffaloRate.toFixed(2)}/L = ₹${buffaloAmt.toFixed(2)}\n`
-        : `Buffalo Milk: ${cleanBuffaloQty} L X ₹${buffaloRate.toFixed(2)}/L = ₹${buffaloAmt.toFixed(2)}\n`;
-    }
-    if (mixedQty > 0) {
-      breakdownText += isMarathi
-        ? `मिश्र दूध: ${cleanMixedQty} L X ₹${mixedRate.toFixed(2)}/L = ₹${mixedAmt.toFixed(2)}\n`
-        : `Mixed Milk: ${cleanMixedQty} L X ₹${mixedRate.toFixed(2)}/L = ₹${mixedAmt.toFixed(2)}\n`;
-    }
 
+    let breakdownText = '';
+    for (const row of breakdownRows) {
+      const label = isMarathi ? BREAKDOWN_LABELS[row.type].mr : `${BREAKDOWN_LABELS[row.type].en} Delivery`;
+      breakdownText += isMarathi
+        ? `${label}: ${formatQty(row.quantity)} L X ₹${row.rate.toFixed(2)}/L = ₹${row.amount.toFixed(2)}\n`
+        : `${label}: ${formatQty(row.quantity)} L X ₹${row.rate.toFixed(2)}/L = ₹${row.amount.toFixed(2)}\n`;
+    }
     if (!breakdownText) {
       breakdownText = isMarathi
-        ? `दूध प्रमाण: ${cleanDisplayQty} L\nसरासरी दर: ₹${avgRate.toFixed(2)}/L\n`
-        : `Milk Qty: ${cleanDisplayQty} L\nAvg Rate: ₹${avgRate.toFixed(2)}/L\n`;
+        ? `दूध प्रमाण: ${formatQty(displayQty)} L\nसरासरी दर: ₹${avgRate.toFixed(2)}/L\n`
+        : `Milk Qty: ${formatQty(displayQty)} L\nAvg Rate: ₹${avgRate.toFixed(2)}/L\n`;
     }
 
     let paymentText = '';
-    if (bill.paid_amount > 0) {
+    if (paidAmount > 0.005) {
       paymentText = isMarathi
-        ? `जमा रक्कम: -₹${bill.paid_amount.toFixed(2)}\n`
-        : `Paid in Cycle: -₹${bill.paid_amount.toFixed(2)}\n`;
-    } else if (bill.paid_amount < 0) {
+        ? `जमा रक्कम: -₹${paidAmount.toFixed(2)}\n`
+        : `Paid in Cycle: -₹${paidAmount.toFixed(2)}\n`;
+    } else if (paidAmount < -0.005) {
       paymentText = isMarathi
-        ? `परत जमा (क्रेडिट): +₹${Math.abs(bill.paid_amount).toFixed(2)}\n`
-        : `Credit Refunded: +₹${Math.abs(bill.paid_amount).toFixed(2)}\n`;
+        ? `क्रेडिट वापर (सेटलमेंट): +₹${Math.abs(paidAmount).toFixed(2)}\n`
+        : `Credit Used (Settlement): +₹${Math.abs(paidAmount).toFixed(2)}\n`;
     }
 
-    const netVal = (bill.balance_forward || 0) + displayAmt - bill.paid_amount;
-    
     let netPayableText = '';
-    if (netVal < 0) {
+    if (netVal < -0.005) {
       netPayableText = isMarathi
         ? `*जास्तीचे जमा (क्रेडिट): ₹${Math.abs(netVal).toFixed(2)}*`
         : `*Overpaid (Credit): ₹${Math.abs(netVal).toFixed(2)}*`;
     } else {
       netPayableText = isMarathi
-        ? `*एकूण देय रक्कम: ₹${netVal.toFixed(2)}*`
-        : `*Net Payable Dues: ₹${netVal.toFixed(2)}*`;
+        ? `*एकूण देय रक्कम: ₹${Math.max(0, netVal).toFixed(2)}*`
+        : `*Net Payable Dues: ₹${Math.max(0, netVal).toFixed(2)}*`;
     }
 
     if (isMarathi) {
       const marathiGreeting = localStorage.getItem('whatsapp_greeting_mr') || 'नमस्कार';
       const marathiBizThankYou = localStorage.getItem('whatsapp_thankyou_mr') || 'कृपया थकबाकी जमा करा. धन्यवाद!';
-      
+
       return `${marathiGreeting} ${bill.customer_name},\n\n` +
         `*${bizName.toUpperCase()} इनव्हॉइस*\n` +
         `---------------------------------\n` +
@@ -131,7 +131,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
         `---------------------------------\n` +
         breakdownText +
         `चालू बिल: ₹${displayAmt.toFixed(2)}\n` +
-        `मागील थकबाकी: ₹${(bill.balance_forward || 0).toFixed(2)}\n` +
+        `मागील थकबाकी: ₹${balanceForward.toFixed(2)}\n` +
         paymentText +
         `---------------------------------\n` +
         netPayableText +
@@ -148,7 +148,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
       `---------------------------------\n` +
       breakdownText +
       `Current Bill: ₹${displayAmt.toFixed(2)}\n` +
-      `Balance Forward: ₹${(bill.balance_forward || 0).toFixed(2)}\n` +
+      `Balance Forward: ₹${balanceForward.toFixed(2)}\n` +
       paymentText +
       `---------------------------------\n` +
       netPayableText +
@@ -156,56 +156,57 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
       `${bizThankYou}`;
   };
 
-  const sendThanksWhatsApp = (custName: string, phone: string, amt: number, pDate: string, pMethod: string, lang: string) => {
-    const isMarathi = lang === 'marathi';
-    const businessName = (localStorage.getItem('business_name') || 'DairyLedger').trim();
-    const greeting = isMarathi
-      ? localStorage.getItem('whatsapp_greeting_mr') || 'नमस्कार'
-      : localStorage.getItem('whatsapp_greeting') || 'Hello';
-    
-    const methodLabel = pMethod === 'upi' ? 'UPI / GPay' : pMethod === 'cash' ? (isMarathi ? 'रोख (Cash)' : 'Cash') : (isMarathi ? 'बँक ट्रान्सफर' : 'Bank Transfer');
-    const formattedDate = pDate.split('-').reverse().join('-'); // DD-MM-YYYY
-    
-    const defaultTemplate = isMarathi
-      ? 'आम्हाला तुमची ₹[Amount] ची देय रक्कम [Date] रोजी [Method] द्वारे प्राप्त झाली आहे. पेमेंट केल्याबद्दल धन्यवाद!'
-      : 'We have successfully received your payment of ₹[Amount] on [Date] via [Method]. Thank you for the payment!';
-    
-    const template = isMarathi
-      ? localStorage.getItem('whatsapp_payment_thanks_mr') || defaultTemplate
-      : localStorage.getItem('whatsapp_payment_thanks') || defaultTemplate;
-
-    const bodyText = template
-      .replace('[Amount]', amt.toFixed(2))
-      .replace('[Date]', formattedDate)
-      .replace('[Method]', methodLabel);
-
-    const msg = `${greeting} ${custName},\n\n${bodyText}\n\n*${businessName}*`;
-
-    const url = `https://wa.me/91${phone.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank');
-  };
-
   const handleRecordPayment = async () => {
-    const amt = Number(payAmt);
-    if (!amt || amt <= 0) {
-      toast.error('Please enter a valid payment amount.');
+    const amt = roundRupees(Number(payAmt));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      toast.error('Please enter a valid payment amount greater than ₹0.');
       return;
     }
+    const outstanding = Math.max(0, netVal);
+    if (outstanding <= 0.005) {
+      toast.error('This statement has no outstanding dues to pay.');
+      return;
+    }
+    if (amt > outstanding + 0.005) {
+      toast.error(`Payment cannot exceed the outstanding dues of ₹${outstanding.toFixed(2)}.`);
+      return;
+    }
+    if (!payDate || !/^\d{4}-\d{2}-\d{2}$/.test(payDate)) {
+      toast.error('Please choose a valid payment date.');
+      return;
+    }
+    if (payDate > toLocalDateString()) {
+      toast.error('Payment date cannot be in the future.');
+      return;
+    }
+
     setIsSavingPayment(true);
     try {
       await addPayment({
         customerId: bill.customer_id,
-        customerName: bill.customer_name,
+        customerName: matchedCust?.name || bill.customer_name,
         amount: amt,
-        date: today,
+        date: payDate,
         method: payMethod,
       });
-      toast.success(`✓ Payment of ₹${amt} recorded for ${bill.customer_name}!`, {
+      toast.success(`✓ Payment of ₹${amt.toFixed(2)} recorded for ${bill.customer_name}!`, {
         action: {
           label: 'Send Thanks',
-          onClick: () => sendThanksWhatsApp(bill.customer_name, matchedCust?.phone || '', amt, today, payMethod, matchedCust?.messageLanguage || 'english')
+          onClick: () => {
+            const opened = sendPaymentThanksWhatsApp({
+              custName: bill.customer_name,
+              phone,
+              amount: amt,
+              date: payDate,
+              method: payMethod,
+              lang: matchedCust?.messageLanguage || 'english',
+            });
+            if (!opened) {
+              toast.error('Add a valid 10-digit mobile number for this customer to send WhatsApp.');
+            }
+          },
         },
-        duration: 10000
+        duration: 10000,
       });
       setPayAmt('');
     } catch (err: any) {
@@ -227,22 +228,18 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
   };
 
   const handleWhatsAppShare = () => {
-    const text = buildTextInvoice();
-    const encodedText = encodeURIComponent(text);
-    
-    // Strip all non-digit characters to ensure WhatsApp link functions correctly
-    const cleanPhone = phone.replace(/\D/g, '');
-    let formattedPhone = cleanPhone;
-    if (cleanPhone.length === 10) {
-      formattedPhone = '91' + cleanPhone;
+    const opened = openWhatsApp(phone, buildTextInvoice());
+    if (!opened) {
+      toast.error('Add a valid 10-digit mobile number for this customer to share on WhatsApp.');
     }
-    
-    window.open(`https://api.whatsapp.com/send?phone=${formattedPhone}&text=${encodedText}`, '_blank');
   };
+
+  const previewAmt = roundRupees(Number(payAmt) || 0);
+  const afterPayment = roundRupees(netVal - previewAmt);
 
   return (
     <Card className="max-w-2xl mx-auto border border-slate-200 dark:border-slate-800 shadow-xl bg-white dark:bg-slate-900 p-8 space-y-6">
-      
+
       {/* Invoice Header */}
       <div className="flex justify-between items-start border-b border-slate-100 dark:border-slate-800 pb-6 flex-wrap gap-4">
         <div>
@@ -255,7 +252,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
         <div className="text-right text-xs">
           <h2 className="text-sm font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">Invoice Bill</h2>
           <p className="font-semibold text-slate-500 dark:text-slate-400 mt-1">{bill.bill_number}</p>
-          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Date: {bill.created_at?.slice(0, 10) || '2026-06-30'}</p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Date: {bill.created_at?.slice(0, 10) || toLocalDateString()}</p>
         </div>
       </div>
 
@@ -264,13 +261,13 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
         <div>
           <p className="font-bold text-slate-500 dark:text-slate-400 uppercase text-[9px]">Bill To</p>
           <p className="font-bold text-slate-800 dark:text-slate-100 mt-1">{bill.customer_name}</p>
-          <p className="text-slate-500 dark:text-slate-400 mt-0.5">Phone: {phone}</p>
+          <p className="text-slate-500 dark:text-slate-400 mt-0.5">Phone: {phone || 'Not provided'}</p>
         </div>
         <div className="text-right">
           <p className="font-bold text-slate-500 dark:text-slate-400 uppercase text-[9px]">Billing Cycle</p>
           <p className="font-semibold text-slate-800 dark:text-slate-100 mt-1">{bill.from_date} to {bill.to_date}</p>
-          <Badge variant={bill.status === 'paid' ? 'secondary' : 'warning'} className="mt-1">
-            {bill.status}
+          <Badge variant={liveStatus === 'paid' ? 'secondary' : 'warning'} className="mt-1">
+            {liveStatus}
           </Badge>
         </div>
       </div>
@@ -282,39 +279,23 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
             <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-bold uppercase text-[9px]">
               <th className="py-2">Description</th>
               <th className="py-2 text-right">Total Quantity</th>
-              <th className="py-2 text-right">Rate</th>
+              <th className="py-2 text-right">Avg Rate</th>
               <th className="py-2 text-right">Total</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-50 dark:divide-slate-800/40">
-            {cowQty > 0 && (
-              <tr>
-                <td className="py-3 font-semibold text-slate-700 dark:text-slate-300">Cow Milk Delivery</td>
-                <td className="py-3 text-right font-medium text-slate-700 dark:text-slate-300">{cleanCowQty} L</td>
-                <td className="py-3 text-right text-slate-600 dark:text-slate-400">₹{cowRate.toFixed(2)}/L</td>
-                <td className="py-3 text-right font-bold text-slate-800 dark:text-slate-100">₹{cowAmt.toFixed(2)}</td>
+            {breakdownRows.map(row => (
+              <tr key={row.type}>
+                <td className="py-3 font-semibold text-slate-700 dark:text-slate-300">{BREAKDOWN_LABELS[row.type].en} Delivery</td>
+                <td className="py-3 text-right font-medium text-slate-700 dark:text-slate-300">{formatQty(row.quantity)} L</td>
+                <td className="py-3 text-right text-slate-600 dark:text-slate-400">₹{row.rate.toFixed(2)}/L</td>
+                <td className="py-3 text-right font-bold text-slate-800 dark:text-slate-100">₹{row.amount.toFixed(2)}</td>
               </tr>
-            )}
-            {buffaloQty > 0 && (
-              <tr>
-                <td className="py-3 font-semibold text-slate-700 dark:text-slate-300">Buffalo Milk Delivery</td>
-                <td className="py-3 text-right font-medium text-slate-700 dark:text-slate-300">{cleanBuffaloQty} L</td>
-                <td className="py-3 text-right text-slate-600 dark:text-slate-400">₹{buffaloRate.toFixed(2)}/L</td>
-                <td className="py-3 text-right font-bold text-slate-800 dark:text-slate-100">₹{buffaloAmt.toFixed(2)}</td>
-              </tr>
-            )}
-            {mixedQty > 0 && (
-              <tr>
-                <td className="py-3 font-semibold text-slate-700 dark:text-slate-300">Mixed Milk Delivery</td>
-                <td className="py-3 text-right font-medium text-slate-700 dark:text-slate-300">{cleanMixedQty} L</td>
-                <td className="py-3 text-right text-slate-600 dark:text-slate-400">₹{mixedRate.toFixed(2)}/L</td>
-                <td className="py-3 text-right font-bold text-slate-800 dark:text-slate-100">₹{mixedAmt.toFixed(2)}</td>
-              </tr>
-            )}
-            {cycleEntries.length === 0 && (
+            ))}
+            {breakdownRows.length === 0 && (
               <tr>
                 <td className="py-3 font-semibold text-slate-700 dark:text-slate-300">Milk Delivery Collection</td>
-                <td className="py-3 text-right font-medium text-slate-700 dark:text-slate-300">{cleanDisplayQty} L</td>
+                <td className="py-3 text-right font-medium text-slate-700 dark:text-slate-300">{formatQty(displayQty)} L</td>
                 <td className="py-3 text-right text-slate-600 dark:text-slate-400">₹{avgRate.toFixed(2)}/L</td>
                 <td className="py-3 text-right font-bold text-slate-800 dark:text-slate-100">₹{displayAmt.toFixed(2)}</td>
               </tr>
@@ -328,101 +309,99 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill, onClose 
         <div className="w-64 space-y-2 text-xs">
           <div className="flex justify-between">
             <span className="text-slate-500 dark:text-slate-400">Cycle yield amount</span>
-            <span className="font-semibold text-slate-800 dark:text-slate-150 font-medium">₹{displayAmt.toFixed(2)}</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-100 font-medium">₹{displayAmt.toFixed(2)}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-slate-500 dark:text-slate-400">Balance dues forward</span>
-            <span className="font-semibold text-slate-800 dark:text-slate-150 font-medium">₹{(bill.balance_forward || 0).toFixed(2)}</span>
+            <span className="font-semibold text-slate-800 dark:text-slate-100 font-medium">₹{balanceForward.toFixed(2)}</span>
           </div>
-          {bill.paid_amount > 0 ? (
+          {paidAmount > 0.005 ? (
             <div className="flex justify-between text-emerald-600 dark:text-emerald-450 font-bold">
               <span>Paid in Cycle</span>
-              <span>-₹{bill.paid_amount.toFixed(2)}</span>
+              <span>-₹{paidAmount.toFixed(2)}</span>
             </div>
-          ) : bill.paid_amount < 0 ? (
+          ) : paidAmount < -0.005 ? (
             <div className="flex justify-between text-rose-600 dark:text-rose-450 font-bold">
-              <span>Credit Refunded</span>
-              <span>+₹{Math.abs(bill.paid_amount).toFixed(2)}</span>
+              <span>Credit Used (Settlement)</span>
+              <span>+₹{Math.abs(paidAmount).toFixed(2)}</span>
             </div>
           ) : null}
           <hr className="border-slate-100 dark:border-slate-800" />
-          {(() => {
-            const netVal = (bill.balance_forward || 0) + displayAmt - bill.paid_amount;
-            if (netVal < 0) {
-              return (
-                <div className="flex justify-between text-sm font-extrabold text-emerald-600 dark:text-emerald-450">
-                  <span>Overpaid (Credit)</span>
-                  <span>₹{Math.abs(netVal).toFixed(2)}</span>
-                </div>
-              );
-            } else {
-              return (
-                <div className="flex justify-between text-sm font-extrabold text-rose-600 dark:text-rose-400">
-                  <span>Net Payable dues</span>
-                  <span>₹{netVal.toFixed(2)}</span>
-                </div>
-              );
-            }
-          })()}
+          {netVal < -0.005 ? (
+            <div className="flex justify-between text-sm font-extrabold text-emerald-600 dark:text-emerald-450">
+              <span>Overpaid (Credit)</span>
+              <span>₹{Math.abs(netVal).toFixed(2)}</span>
+            </div>
+          ) : (
+            <div className={`flex justify-between text-sm font-extrabold ${netVal > 0.005 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-450'}`}>
+              <span>{netVal > 0.005 ? 'Net Payable dues' : 'Settled'}</span>
+              <span>₹{Math.max(0, netVal).toFixed(2)}</span>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Inline Record Payment Panel */}
-      {(() => {
-        const netVal = (bill.balance_forward || 0) + displayAmt - bill.paid_amount;
-        if (netVal > 0) {
-          const previewAmt = Number(payAmt) || 0;
-          const afterPayment = netVal - previewAmt;
-          return (
-            <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-3 no-print">
-              <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Record Payment</p>
-              <div className="flex flex-wrap gap-2 items-end">
-                <div className="flex-1 min-w-[120px] space-y-1">
-                  <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Amount (₹)</label>
-                  <input
-                    type="number"
-                    min="1"
-                    placeholder={`Max ₹${netVal.toFixed(2)}`}
-                    value={payAmt}
-                    onChange={e => setPayAmt(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
-                    disabled={isSavingPayment}
-                  />
-                </div>
-                <div className="flex-1 min-w-[120px] space-y-1">
-                  <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Method</label>
-                  <select
-                    value={payMethod}
-                    onChange={e => setPayMethod(e.target.value as any)}
-                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
-                    disabled={isSavingPayment}
-                  >
-                    <option value="cash" className="bg-white dark:bg-slate-800">Cash</option>
-                    <option value="upi" className="bg-white dark:bg-slate-800">UPI</option>
-                    <option value="bank_transfer" className="bg-white dark:bg-slate-800">Bank Transfer</option>
-                  </select>
-                </div>
-                <button
-                  onClick={handleRecordPayment}
-                  disabled={isSavingPayment || !payAmt}
-                  className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  {isSavingPayment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                  Save Payment
-                </button>
-              </div>
-              {previewAmt > 0 && (
-                <div className="text-xs font-semibold text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/50 rounded-xl px-3 py-2">
-                  After payment: <span className={`font-black ${afterPayment <= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                    {afterPayment <= 0 ? `₹${Math.abs(afterPayment).toFixed(2)} Credit` : `₹${afterPayment.toFixed(2)} remaining`}
-                  </span>
-                </div>
-              )}
+      {hasDues && (
+        <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-3 no-print">
+          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Record Payment</p>
+          <div className="flex flex-wrap gap-2 items-end">
+            <div className="flex-1 min-w-[120px] space-y-1">
+              <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Amount (₹)</label>
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                max={netVal.toFixed(2)}
+                placeholder={`Max ₹${netVal.toFixed(2)}`}
+                value={payAmt}
+                onChange={e => setPayAmt(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                disabled={isSavingPayment}
+              />
             </div>
-          );
-        }
-        return null;
-      })()}
+            <div className="flex-1 min-w-[120px] space-y-1">
+              <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Method</label>
+              <select
+                value={payMethod}
+                onChange={e => setPayMethod(e.target.value as any)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                disabled={isSavingPayment}
+              >
+                <option value="cash" className="bg-white dark:bg-slate-800">Cash</option>
+                <option value="upi" className="bg-white dark:bg-slate-800">UPI</option>
+                <option value="bank_transfer" className="bg-white dark:bg-slate-800">Bank Transfer</option>
+              </select>
+            </div>
+            <div className="flex-1 min-w-[130px] space-y-1">
+              <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">Payment Date</label>
+              <input
+                type="date"
+                value={payDate}
+                max={toLocalDateString()}
+                onChange={e => setPayDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                disabled={isSavingPayment}
+              />
+            </div>
+            <button
+              onClick={handleRecordPayment}
+              disabled={isSavingPayment || !payAmt || !payDate}
+              className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              {isSavingPayment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+              Save Payment
+            </button>
+          </div>
+          {previewAmt > 0 && (
+            <div className="text-xs font-semibold text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/50 rounded-xl px-3 py-2">
+              After payment: <span className={`font-black ${afterPayment <= 0.005 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                {afterPayment <= 0.005 ? `₹${Math.abs(afterPayment).toFixed(2)} Credit` : `₹${afterPayment.toFixed(2)} remaining`}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Footer trigger options bar */}
       <div className="flex justify-between items-center border-t border-slate-100 pt-6 flex-wrap gap-2 text-xs no-print">
@@ -456,18 +435,22 @@ export const BillGeneratorCard: React.FC<BillGeneratorCardProps> = ({ onGenerate
   const [cycle, setCycle] = useState<'weekly' | '15day' | 'monthly'>('weekly');
 
   const handleRun = () => {
-    const today = new Date();
-    const toDate = today.toISOString().slice(0, 10);
-    const fromDateObj = new Date();
-    
-    if (cycle === 'weekly') {
-      fromDateObj.setDate(today.getDate() - 7);
-    } else if (cycle === '15day') {
-      fromDateObj.setDate(today.getDate() - 15);
-    } else {
-      fromDateObj.setMonth(today.getMonth() - 1);
+    if (!customerId) {
+      toast.error('Select a customer first.');
+      return;
     }
-    const fromDate = fromDateObj.toISOString().slice(0, 10);
+    const today = new Date();
+    const toDate = toLocalDateString(today);
+    const fromDateObj = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+    if (cycle === 'weekly') {
+      fromDateObj.setDate(fromDateObj.getDate() - 7);
+    } else if (cycle === '15day') {
+      fromDateObj.setDate(fromDateObj.getDate() - 15);
+    } else {
+      fromDateObj.setMonth(fromDateObj.getMonth() - 1);
+    }
+    const fromDate = toLocalDateString(fromDateObj);
 
     onGenerate({ customerId, fromDate, toDate });
   };
@@ -477,12 +460,13 @@ export const BillGeneratorCard: React.FC<BillGeneratorCardProps> = ({ onGenerate
       <div className="space-y-4 text-xs">
         <div className="space-y-1">
           <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">Target Client</label>
-          <select 
+          <select
             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none"
             value={customerId}
             onChange={e => setCustomerId(e.target.value)}
             disabled={isLoading}
           >
+            {customers.length === 0 && <option value="">No customers yet</option>}
             {customers.map(c => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
@@ -491,7 +475,7 @@ export const BillGeneratorCard: React.FC<BillGeneratorCardProps> = ({ onGenerate
 
         <div className="space-y-1">
           <label className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">Billing Cycle Interval</label>
-          <select 
+          <select
             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none"
             value={cycle}
             onChange={e => setCycle(e.target.value as any)}
@@ -503,7 +487,7 @@ export const BillGeneratorCard: React.FC<BillGeneratorCardProps> = ({ onGenerate
           </select>
         </div>
 
-        <Button onClick={handleRun} disabled={isLoading} className="w-full gap-2 py-2.5 rounded-xl">
+        <Button onClick={handleRun} disabled={isLoading || !customerId} className="w-full gap-2 py-2.5 rounded-xl">
           {isLoading && <Loader2 className="w-4.5 h-4.5 animate-spin" />}
           Process Invoice
         </Button>
