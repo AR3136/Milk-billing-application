@@ -31,7 +31,7 @@ export interface PaymentThanksParams {
 
 export function sendPaymentThanksWhatsApp(params: PaymentThanksParams): boolean {
   const { custName, phone, amount, date, method, lang } = params;
-  const isMarathi = lang === 'marathi';
+  const isMarathi = (lang || '').toLowerCase() === 'marathi';
   const businessName = getStored('business_name', 'DairyLedger').trim();
   const greeting = isMarathi
     ? getStored('whatsapp_greeting_mr', 'नमस्कार')
@@ -71,7 +71,7 @@ export interface NoMilkParams {
 
 export function sendNoMilkWhatsApp(params: NoMilkParams): boolean {
   const { custName, phone, lang } = params;
-  const isMarathi = lang === 'marathi';
+  const isMarathi = (lang || '').toLowerCase() === 'marathi';
   const businessName = getStored('business_name', 'DairyLedger').trim();
   const msgText = isMarathi
     ? getStored('whatsapp_no_milk_mr', 'तुम्ही आज दूध घेतले नाही.')
