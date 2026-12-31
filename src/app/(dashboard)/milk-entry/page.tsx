@@ -44,6 +44,7 @@ export default function MilkEntryPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentLang, setPaymentLang] = useState<'english' | 'marathi'>('english');
   // Snapshot of the milk pricing when the "Paid" modal was opened, so the
   // payment stays tied to what the shopkeeper saw even if the form changes.
   const [spotPricing, setSpotPricing] = useState<MilkPricing | null>(null);
@@ -200,6 +201,8 @@ export default function MilkEntryPage() {
     if (!p) return;
     setSpotPricing(p);
     setPaymentAmount(formatRupeeInput(p.amount));
+    // Default to customer's language, but allow override
+    setPaymentLang(selectedCust?.messageLanguage || 'english');
     setShowPaymentModal(true);
   };
 
@@ -253,7 +256,7 @@ export default function MilkEntryPage() {
               amount: payAmount,
               date,
               method,
-              lang: cust.messageLanguage || 'english',
+              lang: paymentLang,
             });
             if (!opened) {
               toast.error('Add a valid 10-digit mobile number for this customer to send WhatsApp.');
@@ -298,7 +301,7 @@ export default function MilkEntryPage() {
     const opened = sendNoMilkWhatsApp({
       custName: selectedCust.name,
       phone: selectedCust.phone,
-      lang: selectedCust.messageLanguage,
+      lang: paymentLang,
     });
     if (!opened) {
       toast.error('Add a valid 10-digit mobile number for this customer to send WhatsApp.');
@@ -772,6 +775,19 @@ export default function MilkEntryPage() {
                   </div>
                 </div>
               </div>
+            </div>
+
+            {/* Language Selector for WhatsApp */}
+            <div className="space-y-2 pt-2">
+              <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">WhatsApp Language</label>
+              <select
+                value={paymentLang}
+                onChange={e => setPaymentLang(e.target.value as 'english' | 'marathi')}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="english">English</option>
+                <option value="marathi">Marathi (मराठी)</option>
+              </select>
             </div>
 
             {/* UPI and Cash Buttons */}

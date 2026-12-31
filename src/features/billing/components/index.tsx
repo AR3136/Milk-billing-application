@@ -38,6 +38,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill }) => {
   const [payMethod, setPayMethod] = useState<'cash' | 'upi' | 'bank_transfer'>('cash');
   const [payDate, setPayDate] = useState(() => toLocalDateString());
   const [isSavingPayment, setIsSavingPayment] = useState(false);
+  const [billLang, setBillLang] = useState<'english' | 'marathi'>('english');
 
   const [bizName, setBizName] = useState('DairyLedger');
   const [bizAddress, setBizAddress] = useState('DairyLedger Headquarters, Pune');
@@ -81,7 +82,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill }) => {
   const liveStatus = hasDues ? 'overdue' : 'paid';
 
   const buildTextInvoice = () => {
-    const isMarathi = matchedCust?.messageLanguage === 'marathi';
+    const isMarathi = billLang === 'marathi';
 
     let breakdownText = '';
     for (const row of breakdownRows) {
@@ -199,7 +200,7 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill }) => {
               amount: amt,
               date: payDate,
               method: payMethod,
-              lang: matchedCust?.messageLanguage || 'english',
+              lang: billLang,
             });
             if (!opened) {
               toast.error('Add a valid 10-digit mobile number for this customer to send WhatsApp.');
@@ -233,6 +234,13 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill }) => {
       toast.error('Add a valid 10-digit mobile number for this customer to share on WhatsApp.');
     }
   };
+
+  // Initialize billLang from customer's preference
+  useEffect(() => {
+    if (matchedCust?.messageLanguage) {
+      setBillLang(matchedCust.messageLanguage as 'english' | 'marathi');
+    }
+  }, [matchedCust]);
 
   const previewAmt = roundRupees(Number(payAmt) || 0);
   const afterPayment = roundRupees(netVal - previewAmt);
@@ -371,6 +379,18 @@ export const BillInvoiceView: React.FC<BillInvoiceViewProps> = ({ bill }) => {
                 <option value="cash" className="bg-white dark:bg-slate-800">Cash</option>
                 <option value="upi" className="bg-white dark:bg-slate-800">UPI</option>
                 <option value="bank_transfer" className="bg-white dark:bg-slate-800">Bank Transfer</option>
+              </select>
+            </div>
+            <div className="flex-1 min-w-[120px] space-y-1">
+              <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">WhatsApp Language</label>
+              <select
+                value={billLang}
+                onChange={e => setBillLang(e.target.value as 'english' | 'marathi')}
+                className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 dark:text-slate-100"
+                disabled={isSavingPayment}
+              >
+                <option value="english">English</option>
+                <option value="marathi">Marathi (मराठी)</option>
               </select>
             </div>
             <div className="flex-1 min-w-[130px] space-y-1">
