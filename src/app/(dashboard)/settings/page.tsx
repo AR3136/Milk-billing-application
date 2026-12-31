@@ -70,22 +70,38 @@ export default function SettingsPage() {
   }, []);
 
   const handleSaveGeneral = async () => {
-    localStorage.setItem('business_name', businessName.trim());
+    const cleanName = businessName.trim();
+    const [cow, buffalo, mixed] = [cowRate, buffaloRate, mixedRate].map((v) => Number(v));
+    if (!cleanName) {
+      toast.error('Business name cannot be empty.');
+      return;
+    }
+    if (![cow, buffalo, mixed].every((r) => Number.isFinite(r) && r > 0 && r <= 100000)) {
+      toast.error('Cow, buffalo and mixed rates must all be valid amounts greater than ₹0.');
+      return;
+    }
+
+    localStorage.setItem('business_name', cleanName);
     localStorage.setItem('business_phone', helpline.trim());
     localStorage.setItem('business_address', address.trim());
-    localStorage.setItem('rate_cow', cowRate.trim());
-    localStorage.setItem('rate_buffalo', buffaloRate.trim());
-    localStorage.setItem('rate_mixed', mixedRate.trim());
+    localStorage.setItem('rate_cow', String(cow));
+    localStorage.setItem('rate_buffalo', String(buffalo));
+    localStorage.setItem('rate_mixed', String(mixed));
     
     try {
-      await updateAllCustomerRates(Number(cowRate), Number(buffaloRate), Number(mixedRate));
-      toast.success('Settings saved and all existing customer rates updated globally!');
+      // Store scopes the update to the signed-in user's own customers only.
+      await updateAllCustomerRates(cow, buffalo, mixed);
+      toast.success('Settings saved and all existing customer rates updated!');
     } catch (err: any) {
       toast.error(err.message || 'Settings saved, but failed to update existing customers.');
     }
   };
 
   const handleSaveTemplates = () => {
+    if (!whatsappGreeting.trim() || !whatsappGreetingMr.trim()) {
+      toast.error('Greeting prefix is required for both English and Marathi templates.');
+      return;
+    }
     localStorage.setItem('whatsapp_greeting', whatsappGreeting.trim());
     localStorage.setItem('whatsapp_thankyou', whatsappThankyou.trim());
     localStorage.setItem('whatsapp_no_milk', whatsappNoMilk.trim());

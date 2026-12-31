@@ -5,6 +5,7 @@ import { DashboardLayoutShell } from '@/components/layout';
 import { Card, Badge, Button, Input } from '@/components/ui';
 import { Wallet, Trash2 } from 'lucide-react';
 import { useAppStore } from '@/lib/store';
+import { roundRupees, toLocalDateString } from '@/lib/utils';
 import { toast } from 'sonner';
 
 export default function ExpensesPage() {
@@ -13,29 +14,54 @@ export default function ExpensesPage() {
   const addExpense = useAppStore((state) => state.addExpense);
   const deleteExpense = useAppStore((state) => state.deleteExpense);
 
+  const today = toLocalDateString();
   const [category, setCategory] = useState('feed');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(today);
   const [isSaving, setIsSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!description || !amount) {
-      toast.error('Please fill in description and amount.');
+    const cleanDescription = description.trim();
+    const amt = roundRupees(Number(amount));
+    if (!cleanDescription || !Number.isFinite(amt) || amt <= 0) {
+      toast.error('Please enter a description and an amount greater than ₹0.');
+      return;
+    }
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      toast.error('Please choose a valid expense date.');
+      return;
+    }
+    if (date > today) {
+      toast.error('Expense date cannot be in the future.');
       return;
     }
     if (category === 'customer_credit_settlement' && !selectedCustomerId) {
       toast.error('Please select a customer to settle credit.');
       return;
     }
+    const settlementCust = category === 'customer_credit_settlement'
+      ? customers.find(c => c.id === selectedCustomerId)
+      : undefined;
+    if (category === 'customer_credit_settlement' && settlementCust && settlementCust.balance >= -0.005) {
+      toast.error(`${settlementCust.name} has no credit balance to settle.`);
+      return;
+    }
+    if (category === 'customer_credit_settlement' && settlementCust) {
+      const availableCredit = roundRupees(Math.max(0, -settlementCust.balance));
+      if (amt > availableCredit + 0.005) {
+        toast.error(`Settlement cannot exceed the customer's available credit of ₹${availableCredit.toFixed(2)}.`);
+        return;
+      }
+    }
     setIsSaving(true);
     try {
       await addExpense({ 
         category, 
-        description, 
-        amount: Number(amount), 
+        description: cleanDescription, 
+        amount: amt, 
         date,
         customerId: category === 'customer_credit_settlement' ? selectedCustomerId : undefined
       });
@@ -104,6 +130,8 @@ export default function ExpensesPage() {
                 <Input 
                   label="Amount (₹)" 
                   type="number" 
+                  min="0.01"
+                  step="0.01"
                   placeholder="e.g. 1500" 
                   value={amount}
                   onChange={e => setAmount(e.target.value)}
@@ -113,6 +141,7 @@ export default function ExpensesPage() {
                   label="Date" 
                   type="date" 
                   value={date} 
+                  max={today}
                   onChange={e => setDate(e.target.value)} 
                 />
               </div>
@@ -158,7 +187,7 @@ export default function ExpensesPage() {
                             </span>
                           )}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-bold text-rose-600 dark:text-rose-400">₹{ex.amount}</td>
+                        <td className="py-3.5 px-4 text-right font-bold text-rose-600 dark:text-rose-400">₹{ex.amount.toFixed(2)}</td>
                         <td className="py-3.5 px-4 text-right">
                           <button
                             onClick={async () => {

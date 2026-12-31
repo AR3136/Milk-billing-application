@@ -5,6 +5,7 @@ import { DashboardLayoutShell } from '@/components/layout';
 import { Card, Badge } from '@/components/ui';
 import { Milk, Users, Receipt, CreditCard, Wallet, Sparkles } from 'lucide-react';
 import { useAppStore } from '@/lib/store';
+import { roundRupees, toLocalDateString } from '@/lib/utils';
 import Link from 'next/link';
 
 export default function DashboardPage() {
@@ -13,15 +14,17 @@ export default function DashboardPage() {
   const payments = useAppStore((state) => state.payments);
   const currentUser = useAppStore((state) => state.currentUser);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = toLocalDateString();
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
 
   const activeCustomers = customers.filter(c => c.isActive).length;
 
-  const pendingDues = customers
-    .filter(c => c.balance > 0)
-    .reduce((sum, c) => sum + c.balance, 0);
+  const pendingDues = roundRupees(
+    customers
+      .filter(c => c.balance > 0.005)
+      .reduce((sum, c) => sum + c.balance, 0)
+  );
 
   return (
     <DashboardLayoutShell title="Overview Dashboard">
@@ -90,18 +93,22 @@ export default function DashboardPage() {
         {(() => {
           const todayEntries = milkEntries.filter(e => e.date === today);
 
-          const cowMorning    = todayEntries.filter(e => e.milkType === 'cow'     && e.shift === 'morning').reduce((s, e) => s + e.quantity, 0);
-          const bufMorning    = todayEntries.filter(e => e.milkType === 'buffalo'  && e.shift === 'morning').reduce((s, e) => s + e.quantity, 0);
-          const cowEvening    = todayEntries.filter(e => e.milkType === 'cow'     && e.shift === 'evening').reduce((s, e) => s + e.quantity, 0);
-          const bufEvening    = todayEntries.filter(e => e.milkType === 'buffalo'  && e.shift === 'evening').reduce((s, e) => s + e.quantity, 0);
+          const qtyOf = (match: (e: typeof todayEntries[number]) => boolean) =>
+            `${parseFloat(todayEntries.filter(match).reduce((s, e) => s + e.quantity, 0).toFixed(3))} L`;
+          const cowMorning = qtyOf(e => e.milkType === 'cow' && e.shift === 'morning');
+          const bufMorning = qtyOf(e => e.milkType === 'buffalo' && e.shift === 'morning');
+          const cowEvening = qtyOf(e => e.milkType === 'cow' && e.shift === 'evening');
+          const bufEvening = qtyOf(e => e.milkType === 'buffalo' && e.shift === 'evening');
+          const mixedTotal = qtyOf(e => e.milkType !== 'cow' && e.milkType !== 'buffalo');
 
           const rows = [
-            { label: 'Cow Milk — Morning',     value: `${parseFloat(cowMorning.toFixed(3))} L`,  color: 'text-blue-600 dark:text-blue-400',    dot: 'bg-blue-500'    },
-            { label: 'Buffalo Milk — Morning', value: `${parseFloat(bufMorning.toFixed(3))} L`,  color: 'text-amber-600 dark:text-amber-400',  dot: 'bg-amber-500'   },
-            { label: 'Cow Milk — Evening',     value: `${parseFloat(cowEvening.toFixed(3))} L`,  color: 'text-indigo-600 dark:text-indigo-400', dot: 'bg-indigo-500'  },
-            { label: 'Buffalo Milk — Evening', value: `${parseFloat(bufEvening.toFixed(3))} L`,  color: 'text-orange-600 dark:text-orange-400', dot: 'bg-orange-500'  },
-            { label: 'Active Customers',       value: `${activeCustomers}`,                       color: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500'},
-            { label: 'Pending Dues',           value: `₹${pendingDues.toFixed(2)}`,               color: 'text-rose-600 dark:text-rose-400',    dot: 'bg-rose-500'    },
+            { label: 'Cow Milk — Morning',     value: cowMorning,                   color: 'text-blue-600 dark:text-blue-400',    dot: 'bg-blue-500'    },
+            { label: 'Buffalo Milk — Morning', value: bufMorning,                   color: 'text-amber-600 dark:text-amber-400',  dot: 'bg-amber-500'   },
+            { label: 'Cow Milk — Evening',     value: cowEvening,                   color: 'text-indigo-600 dark:text-indigo-400', dot: 'bg-indigo-500'  },
+            { label: 'Buffalo Milk — Evening', value: bufEvening,                   color: 'text-orange-600 dark:text-orange-400', dot: 'bg-orange-500'  },
+            { label: 'Mixed Milk — Today',     value: mixedTotal,                   color: 'text-violet-600 dark:text-violet-400', dot: 'bg-violet-500'  },
+            { label: 'Active Customers',       value: `${activeCustomers}`,         color: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500'},
+            { label: 'Pending Dues',           value: `₹${pendingDues.toFixed(2)}`, color: 'text-rose-600 dark:text-rose-400',    dot: 'bg-rose-500'    },
           ];
 
           return (
@@ -147,7 +154,7 @@ export default function DashboardPage() {
                 <div key={pay.id} className="flex justify-between items-center p-3.5 bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800/80 rounded-2xl hover:translate-y-[-2px] hover:shadow-md transition-all duration-200">
                   <div>
                     <p className="text-xs font-bold text-slate-850 dark:text-slate-200">{pay.customerName}</p>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-450 capitalize mt-0.5">{pay.method} • {pay.date}</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-450 capitalize mt-0.5">{pay.method.replace('_', ' ')} • {pay.date}</p>
                   </div>
                   <div className="text-right">
                     <p className="text-sm font-black text-emerald-600 dark:text-emerald-450">+₹{pay.amount.toFixed(2)}</p>

@@ -5,6 +5,8 @@ import { DashboardLayoutShell } from '@/components/layout';
 import { Card, Button, Input } from '@/components/ui';
 import { CreditCard, AlertCircle, MessageSquare, Trash2 } from 'lucide-react';
 import { useAppStore } from '@/lib/store';
+import { roundRupees, toLocalDateString } from '@/lib/utils';
+import { sendPaymentThanksWhatsApp } from '@/lib/whatsapp';
 import { toast } from 'sonner';
 
 export default function PaymentsPage() {
@@ -13,7 +15,7 @@ export default function PaymentsPage() {
   const addPayment = useAppStore((state) => state.addPayment);
   const deletePayment = useAppStore((state) => state.deletePayment);
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = toLocalDateString();
   const [customerId, setCustomerId] = useState('');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(today);
@@ -26,39 +28,26 @@ export default function PaymentsPage() {
     }
   }, [customers, customerId]);
 
-  const sendThanksWhatsApp = (custName: string, phone: string, amt: number, pDate: string, pMethod: string, lang: string) => {
-    const isMarathi = lang === 'marathi';
-    const businessName = (localStorage.getItem('business_name') || 'DairyLedger').trim();
-    const greeting = isMarathi
-      ? localStorage.getItem('whatsapp_greeting_mr') || 'नमस्कार'
-      : localStorage.getItem('whatsapp_greeting') || 'Hello';
-    
-    const methodLabel = pMethod === 'upi' ? 'UPI / GPay' : pMethod === 'cash' ? (isMarathi ? 'रोख (Cash)' : 'Cash') : (isMarathi ? 'बँक ट्रान्सफर' : 'Bank Transfer');
-    const formattedDate = pDate.split('-').reverse().join('-'); // DD-MM-YYYY
-    
-    const defaultTemplate = isMarathi
-      ? 'आम्हाला तुमची ₹[Amount] ची देय रक्कम [Date] रोजी [Method] द्वारे प्राप्त झाली आहे. पेमेंट केल्याबद्दल धन्यवाद!'
-      : 'We have successfully received your payment of ₹[Amount] on [Date] via [Method]. Thank you for the payment!';
-    
-    const template = isMarathi
-      ? localStorage.getItem('whatsapp_payment_thanks_mr') || defaultTemplate
-      : localStorage.getItem('whatsapp_payment_thanks') || defaultTemplate;
-
-    const bodyText = template
-      .replace('[Amount]', amt.toFixed(2))
-      .replace('[Date]', formattedDate)
-      .replace('[Method]', methodLabel);
-
-    const msg = `${greeting} ${custName},\n\n${bodyText}\n\n*${businessName}*`;
-
-    const url = `https://wa.me/91${phone.replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank');
+  const sendThanksWhatsApp = (custName: string, phone: string | undefined, amt: number, pDate: string, pMethod: string, lang: string) => {
+    const opened = sendPaymentThanksWhatsApp({ custName, phone, amount: amt, date: pDate, method: pMethod, lang });
+    if (!opened) {
+      toast.error('Add a valid 10-digit mobile number for this customer to send WhatsApp.');
+    }
   };
 
   const handlePay = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customerId || !amount) {
-      toast.error('Please select a customer and enter an amount.');
+    const amt = roundRupees(Number(amount));
+    if (!customerId || !Number.isFinite(amt) || amt <= 0) {
+      toast.error('Please select a customer and enter a valid amount greater than ₹0.');
+      return;
+    }
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      toast.error('Please choose a valid payment date.');
+      return;
+    }
+    if (date > today) {
+      toast.error('Payment date cannot be in the future.');
       return;
     }
     const selectedCust = customers.find(c => c.id === customerId);
@@ -69,14 +58,14 @@ export default function PaymentsPage() {
       await addPayment({
         customerId,
         customerName: selectedCust.name,
-        amount: Number(amount),
+        amount: amt,
         date,
         method,
       });
-      toast.success(`✓ Payment of ₹${amount} recorded for ${selectedCust.name}`, {
+      toast.success(`✓ Payment of ₹${amt.toFixed(2)} recorded for ${selectedCust.name}`, {
         action: {
           label: 'Send Thanks',
-          onClick: () => sendThanksWhatsApp(selectedCust.name, selectedCust.phone || '', Number(amount), date, method, selectedCust.messageLanguage || 'english')
+          onClick: () => sendThanksWhatsApp(selectedCust.name, selectedCust.phone, amt, date, method, selectedCust.messageLanguage || 'english')
         },
         duration: 10000
       });
@@ -126,7 +115,8 @@ export default function PaymentsPage() {
                 <Input
                   label="Amount (₹)"
                   type="number"
-                  min="1"
+                  min="0.01"
+                  step="0.01"
                   placeholder="e.g. 500"
                   value={amount}
                   onChange={e => setAmount(e.target.value)}
@@ -138,6 +128,7 @@ export default function PaymentsPage() {
                   label="Payment Date"
                   type="date"
                   value={date}
+                  max={today}
                   onChange={e => setDate(e.target.value)}
                   disabled={isSaving}
                 />
@@ -186,7 +177,7 @@ export default function PaymentsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-50 dark:divide-slate-800/50">
-                    {payments.slice(0, 50).map(p => {
+                    {payments.map(p => {
                       const cust = customers.find(c => c.id === p.customerId);
                       return (
                         <tr key={p.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-900/30 transition-colors">
@@ -198,7 +189,7 @@ export default function PaymentsPage() {
                             <div className="flex justify-end gap-1.5">
                               {cust?.phone && (
                                 <button
-                                  onClick={() => sendThanksWhatsApp(p.customerName, cust.phone, p.amount, p.date, p.method, cust.messageLanguage || 'english')}
+                                  onClick={() => sendThanksWhatsApp(p.customerName, cust?.phone, p.amount, p.date, p.method, cust?.messageLanguage || 'english')}
                                   className="text-emerald-600 hover:text-emerald-700 dark:text-emerald-450 dark:hover:text-emerald-350 p-1 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-md transition-colors"
                                   title="Send Thanks via WhatsApp"
                                 >
