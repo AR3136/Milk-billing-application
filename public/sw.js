@@ -3,9 +3,9 @@
 // Strategy: Cache-first for static assets, Network-first for API
 // ============================================================
 
-const CACHE_NAME = 'ganga-dairy-v1';
-const STATIC_CACHE = 'ganga-static-v1';
-const IMAGE_CACHE  = 'ganga-images-v1';
+const CACHE_NAME = 'ganga-dairy-v2';
+const STATIC_CACHE = 'ganga-static-v2';
+const IMAGE_CACHE  = 'ganga-images-v2';
 
 // Core app shell pages and assets to pre-cache
 const APP_SHELL = [
@@ -109,8 +109,11 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const clone = response.clone();
-          caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
+          // Never cache error pages or redirected auth responses as the app shell.
+          if (response.ok && response.type === 'basic') {
+            const clone = response.clone();
+            caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
+          }
           return response;
         })
         .catch(async () => {
