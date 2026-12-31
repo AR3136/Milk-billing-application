@@ -51,6 +51,49 @@ export function toLocalDateString(date: Date = new Date()): string {
 }
 
 /**
+ * Round a number to a fixed number of decimals using decimal (half-up) rounding.
+ * Avoids binary floating point surprises such as 1.005 -> 1.00.
+ */
+export function roundTo(value: number, digits: number): number {
+  if (!Number.isFinite(value)) return NaN;
+  if (Math.abs(value) < 1e-12) return 0;
+  const factor = 10 ** digits;
+  const shifted = Number(`${value}e${digits}`);
+  if (!Number.isFinite(shifted)) {
+    return Math.round(value * factor) / factor;
+  }
+  return Number(`${Math.round(shifted)}e-${digits}`);
+}
+
+/**
+ * Round milk quantity (liters) to 3 decimals, matching the precision stored in the DB.
+ */
+export function roundQuantity(qty: number): number {
+  return roundTo(qty, 3);
+}
+
+/**
+ * Round a rupee value to 2 decimals (paise).
+ */
+export function roundRupees(amount: number): number {
+  return roundTo(amount, 2);
+}
+
+/**
+ * Normalise an Indian phone number into the digits-only international format
+ * accepted by wa.me (e.g. "98765 43210" / "+91 98765 43210" -> "919876543210").
+ * Returns '' when the number is missing or not a valid Indian mobile number.
+ */
+export function normalizeWhatsAppPhone(phone: string | undefined | null): string {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return digits;
+  if (digits.length === 11 && digits.startsWith('0')) return `91${digits.slice(1)}`;
+  if (digits.length === 13 && digits.startsWith('091')) return digits.slice(1);
+  return '';
+}
+
+/**
  * Truncate a string
  */
 export function truncate(str: string, length: number): string {
