@@ -530,11 +530,12 @@ export default function BulkHistoricalEntryPage() {
       setDefaultCowRate(String(selectedCust.rateCow || selectedCust.rate || ''));
       setDefaultBuffaloRate(String(selectedCust.rateBuffalo || selectedCust.rate || ''));
     }
-    // Reset every fill setting so the previous customer's values never leak in.
+    // Reset fill settings with sensible defaults based on pricing method.
+    // These match the placeholder values in the UI inputs.
     setDefaultPricingMethod('by_quantity');
-    setDefaultValue('');
-    setDefaultCowValue('');
-    setDefaultBuffaloValue('');
+    setDefaultValue('2.5');        // Single type: 2.5 L
+    setDefaultCowValue('2.5');     // Cow: 2.5 L
+    setDefaultBuffaloValue('2.0'); // Buffalo: 2.0 L
     setApplyShift('morning');
     setExistingMap({});
     setIsMonthLoaded(false);
@@ -1374,10 +1375,17 @@ export default function BulkHistoricalEntryPage() {
               <select
                 value={defaultPricingMethod}
                 onChange={e => {
-                  setDefaultPricingMethod(e.target.value as any);
-                  setDefaultValue('');
-                  setDefaultCowValue('');
-                  setDefaultBuffaloValue('');
+                  const nextMode = e.target.value as 'by_quantity' | 'by_amount';
+                  setDefaultPricingMethod(nextMode);
+                  if (nextMode === 'by_quantity') {
+                    setDefaultValue('2.5');
+                    setDefaultCowValue('2.5');
+                    setDefaultBuffaloValue('2.0');
+                  } else {
+                    setDefaultValue('150');
+                    setDefaultCowValue('150');
+                    setDefaultBuffaloValue('140');
+                  }
                 }}
                 className="mt-1 block px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
               >
