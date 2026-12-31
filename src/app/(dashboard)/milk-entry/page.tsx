@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { DashboardLayoutShell } from '@/components/layout';
 import { Card, Badge, Button, Input } from '@/components/ui';
-import { Milk, ClipboardCheck, History, AlertCircle, Trash2, Loader2, MessageSquare, CheckCircle2 } from 'lucide-react';
+import { Milk, ClipboardCheck, History, AlertCircle, Trash2, Loader2, MessageSquare, CheckCircle2, Edit } from 'lucide-react';
 import { useAppStore, MilkType, MilkEntryFormData } from '@/lib/store';
 import { toLocalDateString, roundRupees } from '@/lib/utils';
 import {
@@ -56,6 +56,14 @@ export default function MilkEntryPage() {
   // Deletion States
   const [entryToDelete, setEntryToDelete] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  // Edit States
+  const [entryToEdit, setEntryToEdit] = useState<typeof milkEntries[0] | null>(null);
+  const [editQuantity, setEditQuantity] = useState('');
+  const [editMode, setEditMode] = useState<EntryPricingMode>('liters');
+  const [editShift, setEditShift] = useState<'morning' | 'evening'>('morning');
+  const [editMilkType, setEditMilkType] = useState<'cow' | 'buffalo'>('cow');
+  const [isEditing, setIsEditing] = useState(false);
+  const [editPricing, setEditPricing] = useState<MilkPricing | null>(null);
 
   // Set first customer once loaded
   useEffect(() => {
@@ -284,6 +292,60 @@ export default function MilkEntryPage() {
       toast.error(err.message || 'Failed to delete entry.');
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const handleEditClick = (entry: typeof milkEntries[0]) => {
+    setEntryToEdit(entry);
+    setEditQuantity(entry.pricingMethod === 'amount' ? formatRupeeInput(entry.amount) : formatLiterInput(entry.quantity));
+    setEditMode(entry.pricingMethod === 'amount' ? 'rupees' : 'liters');
+    setEditShift(entry.shift);
+    setEditMilkType(entry.milkType === 'cow' ? 'cow' : 'buffalo');
+    // Initialize live pricing
+    const cust = customers.find(c => c.id === entry.customerId);
+    const rate = cust?.milkType === 'both'
+      ? (entry.milkType === 'cow' ? cust.rateCow : cust.rateBuffalo)
+      : cust?.rate ?? 0;
+    const p = computeMilkPricing(entry.pricingMethod === 'amount' ? 'rupees' : 'liters', entry.pricingMethod === 'amount' ? entry.amount : entry.quantity, rate);
+    setEditPricing(p);
+  };
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!entryToEdit) return;
+    
+    const cust = customers.find(c => c.id === entryToEdit.customerId);
+    if (!cust) return;
+
+    const effectiveRate = cust.milkType === 'both'
+      ? (editMilkType === 'cow' ? cust.rateCow : cust.rateBuffalo)
+      : cust.rate ?? 0;
+
+    const p = computeMilkPricing(editMode, Number(editQuantity), effectiveRate);
+    if (p.error) {
+      toast.error(p.error);
+      return;
+    }
+
+    setIsEditing(true);
+    try {
+      await addMilkEntry({
+        customerId: entryToEdit.customerId,
+        customerName: cust.name,
+        date: entryToEdit.date,
+        shift: editShift,
+        quantity: p.liters,
+        rate: p.rate,
+        milkType: editMilkType,
+        amount: p.amount,
+        pricingMethod: p.pricingMethod,
+      });
+      toast.success('✓ Entry updated successfully!');
+      setEntryToEdit(null);
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to update entry.');
+    } finally {
+      setIsEditing(false);
     }
   };
 
@@ -597,7 +659,7 @@ export default function MilkEntryPage() {
                       <th className="py-3 px-3">Qty</th>
                       <th className="py-3 px-3">Rate</th>
                       <th className="py-3 px-3 text-right">Amount</th>
-                      <th className="py-3 px-3 text-center">Action</th>
+                      <th className="py-3 px-3 text-center">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-50 dark:divide-slate-800/50">
@@ -629,13 +691,22 @@ export default function MilkEntryPage() {
                           )}
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <button
-                            onClick={() => setEntryToDelete(entry.id)}
-                            className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg transition-colors"
-                            title="Delete entry"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              onClick={() => handleEditClick(entry)}
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/30 rounded-lg transition-colors"
+                              title="Edit entry"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => setEntryToDelete(entry.id)}
+                              className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg transition-colors"
+                              title="Delete entry"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -828,6 +899,211 @@ export default function MilkEntryPage() {
             >
               Cancel
             </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Entry Modal Overlay */}
+      {entryToEdit && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs">
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-5 animate-slide-up">
+            <div className="text-center space-y-1">
+              <h3 className="font-extrabold text-slate-850 dark:text-slate-100 text-sm uppercase tracking-wide">Edit Milk Entry</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Adjust {entryToEdit.customerName} - {entryToEdit.date} ({entryToEdit.shift})
+              </p>
+            </div>
+
+            <form onSubmit={handleEditSubmit} className="space-y-4">
+              {/* Customer info (read-only) */}
+              <div className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-100 dark:border-slate-700 space-y-1">
+                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Customer: {entryToEdit.customerName}</p>
+                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Date: {entryToEdit.date} • Shift: {entryToEdit.shift}</p>
+              </div>
+
+              {/* Milk Type for "both" customers */}
+              {(customers.find(c => c.id === entryToEdit.customerId)?.milkType === 'both') && (
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">Milk Type</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditMilkType('cow')}
+                      className={`py-2.5 text-xs font-semibold rounded-xl border transition-all ${
+                        editMilkType === 'cow'
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-200'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      Cow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditMilkType('buffalo')}
+                      className={`py-2.5 text-xs font-semibold rounded-xl border transition-all ${
+                        editMilkType === 'buffalo'
+                          ? 'bg-amber-500 text-white border-amber-500 shadow-md shadow-amber-200'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      Buffalo
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* L / ₹ Mode Toggle */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">
+                  {editMode === 'liters' ? 'Quantity (Liters)' : 'Amount (₹)'}
+                </label>
+                <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-1 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = Number(editQuantity);
+                      if (editMode === 'liters') {
+                        const converted = priceLiters(val, (customers.find(c => c.id === entryToEdit?.customerId)?.milkType === 'both'
+                          ? (editMilkType === 'cow' ? (customers.find(c => c.id === entryToEdit?.customerId)?.rateCow ?? 0) : (customers.find(c => c.id === entryToEdit?.customerId)?.rateBuffalo ?? 0))
+                          : (customers.find(c => c.id === entryToEdit?.customerId)?.rate ?? 0)));
+                        setEditQuantity(converted.error ? '' : formatRupeeInput(converted.amount));
+                      } else {
+                        const converted = computeMilkPricing('rupees', val, (customers.find(c => c.id === entryToEdit?.customerId)?.milkType === 'both'
+                          ? (editMilkType === 'cow' ? (customers.find(c => c.id === entryToEdit?.customerId)?.rateCow ?? 0) : (customers.find(c => c.id === entryToEdit?.customerId)?.rateBuffalo ?? 0))
+                          : (customers.find(c => c.id === entryToEdit?.customerId)?.rate ?? 0)));
+                        setEditQuantity(converted.error ? '' : formatLiterInput(converted.liters));
+                      }
+                      setEditMode(editMode === 'liters' ? 'rupees' : 'liters');
+                    }}
+                    className={`flex-1 py-2.5 text-sm font-bold rounded-md transition-all ${
+                      editMode === 'liters'
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
+                    }`}
+                  >
+                    L
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = Number(editQuantity);
+                      if (editMode === 'liters') {
+                        const converted = priceLiters(val, (customers.find(c => c.id === entryToEdit?.customerId)?.milkType === 'both'
+                          ? (editMilkType === 'cow' ? (customers.find(c => c.id === entryToEdit?.customerId)?.rateCow ?? 0) : (customers.find(c => c.id === entryToEdit?.customerId)?.rateBuffalo ?? 0))
+                          : (customers.find(c => c.id === entryToEdit?.customerId)?.rate ?? 0)));
+                        setEditQuantity(converted.error ? '' : formatRupeeInput(converted.amount));
+                      } else {
+                        const converted = computeMilkPricing('rupees', val, (customers.find(c => c.id === entryToEdit?.customerId)?.milkType === 'both'
+                          ? (editMilkType === 'cow' ? (customers.find(c => c.id === entryToEdit?.customerId)?.rateCow ?? 0) : (customers.find(c => c.id === entryToEdit?.customerId)?.rateBuffalo ?? 0))
+                          : (customers.find(c => c.id === entryToEdit?.customerId)?.rate ?? 0)));
+                        setEditQuantity(converted.error ? '' : formatLiterInput(converted.liters));
+                      }
+                      setEditMode(editMode === 'liters' ? 'rupees' : 'liters');
+                    }}
+                    className={`flex-1 py-2.5 text-sm font-bold rounded-md transition-all ${
+                      editMode === 'rupees'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'
+                    }`}
+                  >
+                    ₹
+                  </button>
+                </div>
+              </div>
+
+              {/* Quantity/Amount Input */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">
+                  {editMode === 'liters' ? 'Quantity (L)' : 'Amount (₹)'}
+                </label>
+                <input
+                  type="number"
+                  step={editMode === 'liters' ? '0.001' : '0.01'}
+                  min="0"
+                  inputMode="decimal"
+                  placeholder={editMode === 'liters' ? 'e.g. 2.5' : 'e.g. 150'}
+                  value={editQuantity}
+                  onChange={e => {
+                    setEditQuantity(e.target.value);
+                    // Update live pricing
+                    const cust = customers.find(c => c.id === entryToEdit?.customerId);
+                    const rate = cust?.milkType === 'both'
+                      ? (editMilkType === 'cow' ? cust.rateCow : cust.rateBuffalo)
+                      : cust?.rate ?? 0;
+                    const p = computeMilkPricing(editMode, Number(e.target.value || 0), rate);
+                    setEditPricing(p);
+                  }}
+                  required
+                  disabled={isEditing}
+                  className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-lg text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              {/* Shift Selector */}
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block">Shift</label>
+                <select
+                  className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  value={editShift}
+                  onChange={e => setEditShift(e.target.value as 'morning' | 'evening')}
+                  disabled={isEditing}
+                >
+                  <option value="morning">Morning</option>
+                  <option value="evening">Evening</option>
+                </select>
+              </div>
+
+              {/* Live Preview */}
+              {editPricing && !editPricing.error && (
+                <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2 space-y-0.5">
+                  {editMode === 'liters' ? (
+                    <div>
+                      Rate: <span className="font-semibold">₹{editPricing.rate}/L</span>
+                      {' · '}Qty: <span className="font-bold text-slate-800 dark:text-slate-100">{formatLiterInput(editPricing.liters)} L</span>
+                      {' · '}Amount: <span className="font-bold text-slate-800 dark:text-slate-100">₹{editPricing.amount.toFixed(2)}</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        Amount: <span className="font-bold text-slate-800 dark:text-slate-100">₹{editPricing.amount.toFixed(2)}</span>
+                        {' · '}Approx qty: <span className="font-bold text-slate-800 dark:text-slate-100">≈ {formatLiterInput(editPricing.liters)} L</span>
+                        {' '}@ <span className="font-semibold">₹{editPricing.rate}/L</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                        Billed exactly as ₹{editPricing.amount.toFixed(2)}; liters are shown for stock records only.
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {editPricing?.error && (
+                <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 rounded-lg px-3 py-2 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                  <span>{editPricing.error}</span>
+                </div>
+              )}
+
+              <div className="flex gap-3 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="flex-1 py-3 px-4 rounded-xl text-sm font-semibold border border-slate-250 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 min-h-[48px]"
+                  onClick={() => setEntryToEdit(null)}
+                  disabled={isEditing}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  className="flex-1 py-3 px-4 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white min-h-[48px]"
+                  disabled={isEditing}
+                >
+                  {isEditing ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : 'Save Changes'}
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}
