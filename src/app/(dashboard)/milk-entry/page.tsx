@@ -684,11 +684,20 @@ export default function MilkEntryPage() {
                           {entry.pricingMethod === 'amount' ? '≈ ' : ''}{formatLiterInput(entry.quantity)} L
                         </td>
                         <td className="py-3 px-3 text-slate-500 dark:text-slate-400">₹{entry.rate}/L</td>
-                        <td className="py-3 px-3 text-right font-bold text-slate-800 dark:text-slate-100">
-                          ₹{entry.amount.toFixed(2)}
+                        <td className="py-3 px-3 text-right font-bold">
+                          <span className={entry.isPaid 
+                            ? 'text-emerald-600 dark:text-emerald-400' 
+                            : 'text-rose-600 dark:text-rose-400'}>
+                            ₹{entry.amount.toFixed(2)}
+                          </span>
                           {entry.pricingMethod === 'amount' && (
                             <span className="ml-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400">FIXED ₹</span>
                           )}
+                          <span className={`ml-1.5 text-[9px] font-bold ${entry.isPaid 
+                            ? 'text-emerald-600 dark:text-emerald-400' 
+                            : 'text-rose-600 dark:text-rose-400'}`}>
+                            {entry.isPaid ? '✓ Paid' : '✗ Unpaid'}
+                          </span>
                         </td>
                         <td className="py-3 px-3 text-center">
                           <div className="flex items-center justify-center gap-1.5">

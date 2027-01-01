@@ -99,6 +99,8 @@ export interface MilkEntry {
   milkType: MilkType;
   /** 'amount' when the entry was recorded as a fixed rupee amount (e.g. ₹50 worth of milk). */
   pricingMethod?: 'quantity' | 'amount';
+  /** Whether this entry has been paid (linked to a bill with status 'paid'). */
+  isPaid?: boolean;
 }
 
 export interface MilkEntryFormData {
@@ -315,8 +317,49 @@ export const useAppStore = create<AppStore>((set, get) => ({
           amount: roundRupees(Number(e.amount) || 0),
           milkType: (e.milk_type ?? cust?.milkType ?? 'cow') as MilkType,
           pricingMethod: e.pricing_method === 'amount' ? 'amount' : 'quantity',
+          isPaid: false, // Will be updated after fetching bill_line_items
         };
       });
+
+      // Fetch bill_line_items to determine which entries are paid
+      // An entry is paid if it's linked to a bill with status 'paid'
+      const dbBillLineItems = await fetchAllRows<any>((from, to) =>
+        supabase
+          .from('bill_line_items')
+          .select('milk_entry_id, bill_id')
+          .eq('user_id', userId)
+          .range(from, to)
+      );
+
+      // Get unique bill IDs from line items
+      const billIds = [...new Set(dbBillLineItems.map(item => item.bill_id))];
+
+      // Fetch bills to check their status
+      let paidBillIds = new Set<string>();
+      if (billIds.length > 0) {
+        const { data: bills } = await supabase
+          .from('bills')
+          .select('id, status')
+          .in('id', billIds)
+          .eq('status', 'paid');
+
+        if (bills) {
+          paidBillIds = new Set(bills.map(b => b.id));
+        }
+      }
+
+      // Create a map of milk_entry_id -> isPaid
+      const paidEntryIds = new Set<string>();
+      for (const item of dbBillLineItems) {
+        if (paidBillIds.has(item.bill_id)) {
+          paidEntryIds.add(item.milk_entry_id);
+        }
+      }
+
+      // Update entriesList with isPaid flag
+      for (const entry of entriesList) {
+        entry.isPaid = paidEntryIds.has(entry.id);
+      }
 
       const dbPayments = await fetchAllRows<any>((from, to) =>
         supabase

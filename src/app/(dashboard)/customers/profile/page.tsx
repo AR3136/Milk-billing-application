@@ -343,11 +343,20 @@ function CustomerDetailContent() {
                             {e.pricingMethod === 'amount' ? '≈ ' : ''}{formatLiterInput(e.quantity)} L
                           </td>
                           <td className="py-2.5 px-3 text-right">₹{e.rate}/L</td>
-                          <td className="py-2.5 px-3 text-right font-bold text-slate-800 dark:text-slate-100">
-                            ₹{e.amount.toFixed(2)}
+                          <td className="py-2.5 px-3 text-right font-bold">
+                            <span className={e.isPaid 
+                              ? 'text-emerald-600 dark:text-emerald-400' 
+                              : 'text-rose-600 dark:text-rose-400'}>
+                              ₹{e.amount.toFixed(2)}
+                            </span>
                             {e.pricingMethod === 'amount' && (
                               <span className="ml-1 text-[9px] font-bold text-emerald-600 dark:text-emerald-400">FIXED ₹</span>
                             )}
+                            <span className={`ml-1.5 text-[9px] font-bold ${e.isPaid 
+                              ? 'text-emerald-600 dark:text-emerald-400' 
+                              : 'text-rose-600 dark:text-rose-400'}`}>
+                              {e.isPaid ? '✓ Paid' : '✗ Unpaid'}
+                            </span>
                           </td>
                         </tr>
                       ))
