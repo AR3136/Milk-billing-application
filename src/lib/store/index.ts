@@ -324,11 +324,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
       // Fetch bill_line_items to determine which entries are paid
       // An entry is paid if it's linked to a bill with status 'paid'
+      // bill_line_items doesn't have user_id, so we join through bills -> customers
       const dbBillLineItems = await fetchAllRows<any>((from, to) =>
         supabase
           .from('bill_line_items')
-          .select('milk_entry_id, bill_id')
-          .eq('user_id', userId)
+          .select('milk_entry_id, bill_id, bills!inner(customer_id)')
+          .eq('bills.customer_id', userId)
           .range(from, to)
       );
 
