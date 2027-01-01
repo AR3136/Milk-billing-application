@@ -54,11 +54,14 @@ export const DashboardLayoutShell: React.FC<LayoutShellProps> = ({ children, tit
     init();
 
     // React to sign-out / expired sessions happening in this or another tab.
+    // Do NOT redirect on TOKEN_REFRESHED without session — that's normal during session restoration on page load.
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT' || (event === 'TOKEN_REFRESHED' && !session) || !session) {
+      if (event === 'SIGNED_OUT') {
         clearSession();
         router.replace('/login');
       }
+      // Do NOT redirect on TOKEN_REFRESHED without session — it's normal during session restoration.
+      // The initial boot sequence (getSession -> loadCurrentUser -> fetchData) handles missing sessions.
     });
 
     return () => {
