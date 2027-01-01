@@ -6,7 +6,7 @@ import { AppSettings } from '../types';
  */
 
 // 1. Fetch settings keys
-export async function getSettings() {
+export async function getSettings(): Promise<AppSettings> {
   const supabase = createClient();
   const { data, error } = await supabase
     .from('settings')
@@ -15,7 +15,7 @@ export async function getSettings() {
   if (error) throw error;
   
   // Transform key-value rows to settings object
-  const settings: Record<string, any> = {};
+  const settings: Record<string, string> = {};
   data?.forEach(row => {
     settings[row.key] = row.value;
   });
@@ -24,11 +24,11 @@ export async function getSettings() {
 }
 
 // 2. Save settings key-values
-export async function saveSettings(settings: Partial<AppSettings>) {
+export async function saveSettings(settings: Partial<AppSettings>): Promise<unknown[]> {
   const supabase = createClient();
   const payload = Object.keys(settings).map(key => ({
     key,
-    value: String((settings as any)[key]),
+    value: String(settings[key as keyof AppSettings]),
     updated_at: new Date().toISOString()
   }));
 
@@ -52,7 +52,7 @@ export function generateUPIQRLink({
   payeeName: string;
   amount: number;
   invoiceNumber: string;
-}) {
+}): string {
   const formattedName = encodeURIComponent(payeeName);
   const formattedRef = encodeURIComponent(invoiceNumber);
   
@@ -64,7 +64,7 @@ export function generateUPIQRLink({
 }
 
 // 4. Download backup dump trigger
-export async function downloadDatabaseBackup() {
+export async function downloadDatabaseBackup(): Promise<void> {
   const supabase = createClient();
   
   // Fetch summaries from key tables to compile backup JSON

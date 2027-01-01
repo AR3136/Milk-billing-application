@@ -1,6 +1,6 @@
 import React from 'react';
-import { Card, Badge, Button } from '@/components/ui';
-import { BarChart3, TrendingUp, Sparkles, FileText, Download, Award } from 'lucide-react';
+import { Card, Badge } from '@/components/ui';
+import { BarChart3 } from 'lucide-react';
 
 interface MetricsSummaryProps {
   liters: number;

@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { Card, Button, Input, Badge } from '@/components/ui';
+import { Card, Button, Input } from '@/components/ui';
 import { getUPIQRCodeLink } from '../services';
-import { Settings, Save, ToggleLeft, ToggleRight, Download, UploadCloud, QrCode } from 'lucide-react';
-import { toast } from 'sonner';
+import { Settings, Save, Download, UploadCloud } from 'lucide-react';
 
 interface BusinessProfileFormProps {
   onSave: (data: any) => Promise<any>;

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { toast } from 'sonner';
 import { getPayments, recordPayment, recordRefund, getCustomerTransactions } from '../services';
 import { Payment, PaymentFormData } from '../types';
@@ -11,7 +11,7 @@ export function usePaymentsHistory(params: { customerId?: string; method?: strin
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
-  const fetchList = async () => {
+  const fetchList = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -20,17 +20,18 @@ export function usePaymentsHistory(params: { customerId?: string; method?: strin
         method: params.method || 'all',
       });
       setPayments(res);
-    } catch (err: any) {
-      setError(err);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error('Failed to load payments history.');
+      setError(error);
       toast.error('Failed to load payments history.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [params.customerId, params.method]);
 
   useEffect(() => {
     fetchList();
-  }, [params.customerId, params.method]);
+  }, [fetchList]);
 
   return {
     payments,
@@ -46,14 +47,15 @@ export function usePaymentsHistory(params: { customerId?: string; method?: strin
 export function usePaymentActions() {
   const [isMutating, setIsMutating] = useState(false);
 
-  const performAction = async (action: () => Promise<any>, successMsg: string) => {
+  const performAction = async (action: () => Promise<unknown>, successMsg: string) => {
     setIsMutating(true);
     try {
       const res = await action();
       toast.success(successMsg);
       return res;
-    } catch (err: any) {
-      toast.error(err.message || 'Operation failed.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Operation failed.';
+      toast.error(message);
       throw err;
     } finally {
       setIsMutating(false);
