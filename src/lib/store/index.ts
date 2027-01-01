@@ -173,6 +173,7 @@ interface AppStore {
   signOut: () => Promise<void>;
   addCustomer: (c: Omit<Customer, 'id' | 'balance'>) => Promise<void>;
   addMilkEntry: (e: MilkEntryFormData) => Promise<MilkEntrySaveResult>;
+  checkExistingMilkEntry: (customerId: string, date: string, shift: 'morning' | 'evening', milkType: MilkType) => Promise<MilkEntry | null>;
   addPayment: (p: Omit<Payment, 'id'>) => Promise<void>;
   addExpense: (ex: Omit<Expense, 'id'>) => Promise<void>;
   deleteCustomer: (id: string) => Promise<void>;
@@ -801,6 +802,42 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }));
 
     return { updated: false, entry: newEntry };
+  },
+
+  checkExistingMilkEntry: async (customerId: string, date: string, shift: 'morning' | 'evening', milkType: MilkType) => {
+    const supabase = createClient();
+    const user = get().currentUser;
+    if (!user) throw new Error('Not authenticated');
+
+    const { data, error } = await supabase
+      .from('milk_entries')
+      .select('*')
+      .eq('user_id', user.id)
+      .eq('customer_id', customerId)
+      .eq('date', date)
+      .eq('shift', shift)
+      .eq('milk_type', milkType)
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (error) {
+      console.error('Existing milk entry lookup failed:', error.message);
+      throw new Error('Could not check for an existing entry. Please try again.');
+    }
+    return data && data.length > 0 ? {
+      id: data[0].id,
+      customerId: data[0].customer_id,
+      customerName: '',
+      date: data[0].date,
+      shift: data[0].shift,
+      quantity: Number(data[0].quantity),
+      rate: Number(data[0].rate_applied),
+      amount: roundRupees(Number(data[0].amount) || 0),
+      milkType: data[0].milk_type as MilkType,
+      pricingMethod: data[0].pricing_method === 'amount' ? 'amount' : 'quantity',
+      isPaid: false,
+    } : null;
   },
 
   addPayment: async (p) => {

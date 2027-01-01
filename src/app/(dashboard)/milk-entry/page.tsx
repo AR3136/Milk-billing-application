@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { DashboardLayoutShell } from '@/components/layout';
 import { Card, Badge, Button, Input } from '@/components/ui';
-import { Milk, ClipboardCheck, History, AlertCircle, Trash2, Loader2, MessageSquare, CheckCircle2, Edit } from 'lucide-react';
+import { Milk, ClipboardCheck, History, AlertCircle, Trash2, Loader2, MessageSquare, CheckCircle2, Edit, AlertTriangle } from 'lucide-react';
 import { useAppStore, MilkType, MilkEntryFormData } from '@/lib/store';
 import { toLocalDateString, roundRupees } from '@/lib/utils';
 import {
@@ -34,6 +34,7 @@ export default function MilkEntryPage() {
   const addMilkEntry = useAppStore((state) => state.addMilkEntry);
   const deleteMilkEntry = useAppStore((state) => state.deleteMilkEntry);
   const addPayment = useAppStore((state) => state.addPayment);
+  const checkExistingMilkEntry = useAppStore((state) => state.checkExistingMilkEntry);
 
   const [customerId, setCustomerId] = useState('');
   const [quantity, setQuantity] = useState('');
@@ -64,6 +65,9 @@ export default function MilkEntryPage() {
   const [editMilkType, setEditMilkType] = useState<'cow' | 'buffalo'>('cow');
   const [isEditing, setIsEditing] = useState(false);
   const [editPricing, setEditPricing] = useState<MilkPricing | null>(null);
+  // Duplicate Entry Confirmation
+  const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
+  const [pendingEntry, setPendingEntry] = useState<MilkEntryFormData | null>(null);
 
   // Set first customer once loaded
   useEffect(() => {
@@ -179,9 +183,21 @@ export default function MilkEntryPage() {
     const p = validateEntry();
     if (!p) return;
 
+    // Build the entry payload first to get all the form data
+    const entryPayload = buildEntryPayload(p);
+
+    // Check for existing entry with same customer/date/shift/milkType
+    const existing = await checkExistingMilkEntry(entryPayload.customerId, entryPayload.date, entryPayload.shift, entryPayload.milkType);
+    if (existing) {
+      // Store the pending entry and show confirmation dialog
+      setPendingEntry(entryPayload);
+      setShowDuplicateConfirm(true);
+      return;
+    }
+
     setIsSaving(true);
     try {
-      const result = await addMilkEntry(buildEntryPayload(p));
+      const result = await addMilkEntry(entryPayload);
       const saved = result.entry;
       const summary = describeEntry(entryMode, saved.quantity, saved.amount, saved.rate);
       const typeLabel = saved.pricingMethod === 'amount' ? `fixed ₹ entry at ₹${saved.rate}/L` : saved.milkType;
@@ -765,6 +781,71 @@ export default function MilkEntryPage() {
               >
                 {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Yes, Delete
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate Entry Confirmation Dialog */}
+      {showDuplicateConfirm && pendingEntry && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 animate-scale-in">
+            <div className="flex items-center gap-3 text-amber-600">
+              <div className="w-10 h-10 bg-amber-50 dark:bg-amber-950/25 rounded-xl flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-slate-800 dark:text-slate-100 text-sm">Duplicate Entry Detected</h3>
+                <p className="text-[11px] text-amber-600 font-semibold uppercase tracking-wide">An entry already exists for this combination</p>
+              </div>
+            </div>
+            
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              An entry for <strong>{pendingEntry.customerName || 'this customer'}</strong> on <strong>{pendingEntry.date}</strong> 
+              ({pendingEntry.shift}) for <strong>{pendingEntry.pricingMethod === 'amount' ? 'fixed ₹ amount' : pendingEntry.milkType}</strong> 
+              already exists. Saving again will <strong>update the existing entry</strong> with the new quantity/amount.
+            </p>
+
+            <div className="flex gap-2 justify-end pt-2">
+              <Button 
+                variant="outline" 
+                size="sm" 
+                onClick={() => { setShowDuplicateConfirm(false); setPendingEntry(null); }}
+                className="px-4 py-2 text-xs font-semibold rounded-xl"
+              >
+                Cancel
+              </Button>
+              <Button 
+                variant="primary" 
+                size="sm" 
+                onClick={async () => {
+                  if (!pendingEntry) return;
+                  setShowDuplicateConfirm(false);
+                  setIsSaving(true);
+                  try {
+                    const result = await addMilkEntry(pendingEntry);
+                    const saved = result.entry;
+                    const summary = describeEntry(saved.pricingMethod === 'amount' ? 'rupees' : 'liters', saved.quantity, saved.amount, saved.rate);
+                    const typeLabel = saved.pricingMethod === 'amount' ? `fixed ₹ entry at ₹${saved.rate}/L` : saved.milkType;
+                    if (result.updated) {
+                      toast.success(`✓ Entry already existed — updated to ${summary} for ${saved.customerName} (${typeLabel})`);
+                    } else {
+                      toast.success(`✓ Logged ${summary} for ${saved.customerName} (${typeLabel})`);
+                    }
+                    setQuantity('');
+                    setPendingEntry(null);
+                  } catch (err: any) {
+                    toast.error(err.message || 'Failed to save entry. Please try again.');
+                  } finally {
+                    setIsSaving(false);
+                  }
+                }}
+                disabled={isSaving}
+                className="px-4 py-2 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-xl flex items-center gap-1.5"
+              >
+                {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Update Existing Entry
               </Button>
             </div>
           </div>
